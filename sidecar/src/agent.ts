@@ -530,6 +530,7 @@ export class Agent {
     finally {
       this.runs.delete(child.id); this.redirect.delete(child.id); this.childItem.delete(child.id); this.statusRuns.delete(w.id);
       this.d.store.remove(child.id);
+      void this.d.relay?.call("history/delete", { id: child.id }).catch(() => {}); // in case an older version mirrored it
     }
     const first = (text.split("\n").map((l) => l.trim()).find(Boolean) ?? "no result").replace(/^[*_`]+|[*_`]+$/g, "");
     const done = /^DONE\b:?/i.test(first);

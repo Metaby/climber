@@ -115,6 +115,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   const mirrorTimers = new Map<string, NodeJS.Timeout>();
   if (relay) {
     store.onSaved = (s) => {
+      if (s.timerId) return; // a status timer's throwaway check session: not history
       if (mirrorTimers.has(s.id)) return;
       mirrorTimers.set(s.id, setTimeout(() => {
         mirrorTimers.delete(s.id);
@@ -594,7 +595,16 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
       if (!(h as any).workspace_root || !existsSync((h as any).workspace_root)) continue;
       const r = await relay.call<{ data: string | null }>("history/get", { id: h.id });
       if (!r.data) continue;
-      try { store.adopt(JSON.parse(r.data)); n++; } catch { /* skip bad record */ }
+      try {
+        const s = JSON.parse(r.data);
+        // A status timer's check session (mirrored by an older version): drop it instead of restoring it.
+        if (s.timerId) { void relay.call("history/delete", { id: h.id }).catch(() => {}); continue; }
+        store.adopt(s); n++;
+      } catch { /* skip bad record */ }
+    }
+    // Check sessions left over from a crash mid-check: remove them here and on the relay.
+    for (const s of store.all()) {
+      if (s.timerId && !agent.isBusy(s.id)) { store.remove(s.id); void relay.call("history/delete", { id: s.id }).catch(() => {}); }
     }
     return n;
   }
