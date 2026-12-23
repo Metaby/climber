@@ -623,7 +623,7 @@ export class Agent {
           workspaceRoot: s.workspaceRoot, modelId: llm.info.id, skills: host.skills, memory, summary: s.summary,
           extra: [
             ...mcp.instructions,
-            ...(s.hostAccess ? ["Host access is ON for this session (the user opted in): file tools accept absolute paths outside the workspace, and shell commands are not sandboxed (full environment, no workspace boundary). Still work inside the workspace unless the task needs more, and say so when you touch anything outside it."] : []),
+            ...(s.hostAccess ? ["Scope: the whole computer for this session (the user opted in; Climber calls it scope \"computer\"): file tools accept absolute paths outside the workspace, and shell commands are not sandboxed (full environment, no workspace boundary). Still work inside the workspace unless the task needs more, and say so when you touch anything outside it."] : []),
             ...(kind === "subagent" ? ["You are a subagent: do the task you were given and finish with a concise report for the agent that started you. You cannot ask the user questions."] : []),
           ],
         });

@@ -40,7 +40,7 @@ Files changed by anyone else since, and effects of commands, stay and are listed
 **Hooks**: the user's commands before a shell command, after an edit, at the end of a turn and when
 the agent waits for the user; only from the personal config, none by default; `/hooks` lists them.
 
-**Host access**: per-session opt-in (`/host`, confirmed; red chip): file tools may leave the
+**Scope** ("host access" internally): per-session opt-in "computer" (`/scope`, confirmed; red chip): file tools may leave the
 workspace, commands get the full environment; inherited by subagents; audited.
 
 **Recovery**: workstation unreachable: the turn waits and retries (backoff up to 30 s). VS Code
@@ -62,7 +62,7 @@ device secret for the WebSocket and history. Web Push for approvals and question
 badge). Several laptops per relay. Sidecar dial-out from the LAN, or through the public endpoint
 with the relay key in a header. The device app loads fresh files when online and opens from a
 cached copy offline. Protocol numbers on every link with clear "update X" messages. Audit log on
-the relay (approvals, shell commands, applied diffs, undo, host access, screenshots, pairing,
+the relay (approvals, shell commands, applied diffs, undo, scope changes, screenshots, pairing,
 memory edits).
 
 **Generic setup**: nothing installation-specific in the code: laptop `~/.climber/config.json`,
@@ -73,7 +73,7 @@ quick test afterwards.
 ## Open
 
 - **Confirmed by hand** (2026-12-23): end to end on the workstation (LAN and public endpoint),
-  push notifications that close once answered, questions, `/version`, host access, `read_chat`,
+  push notifications that close once answered, questions, `/version`, scope "computer" (then "host access"), `read_chat`,
   the approval tags, images in the chat.
 - **Not yet tried by hand**: rewind and hooks with a real model, Undo (also of subagent edits), steering a running turn,
   `subagentMode: "continue"` with a real model.

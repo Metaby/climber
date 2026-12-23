@@ -27,7 +27,7 @@
     { name: "/id", desc: "Show this chat's session ID, ready to copy." },
     { name: "/think", arg: "<level>", desc: "Thinking level for this chat (the levels come from the model's config on the workstation)." },
     { name: "/auto", desc: "Auto approval: edits apply directly, the side model checks commands." },
-    { name: "/host", desc: "Host access for this chat: the agent may work outside the workspace (asks first; again to turn off)." },
+    { name: "/scope", arg: "<project|computer>", desc: "Where the agent may work: this project (default) or the whole computer (asks first)." },
     { name: "/manual", desc: "Manual approval: every edit and command asks you first." },
   ];
 
@@ -148,8 +148,8 @@
     const mode = h("button", "c-chip", "manual"); mode.title = "Approval mode: click to switch between manual and auto";
     const conn = h("div", "c-conn"); const dot = h("span", "c-dot"); const connText = h("span", null, "connecting…"); conn.append(dot, connText);
     const newBtn = h("button", "c-icon-btn", "+"); newBtn.title = "New session";
-    const hostChip = h("button", "c-chip host", "host"); hostChip.title = "Host access is on: the agent may work outside the workspace. Click to turn it off.";
-    hostChip.style.display = "none";
+    // Scope: where the agent may work, the project folder (default) or the whole computer.
+    const hostChip = h("button", "c-chip scope", "📁 project");
     const thinkChip = h("button", "c-chip think"); thinkChip.style.display = "none";
     header.append(brand, hostChip, thinkChip, mode, conn, newBtn);
     const panel = h("div", "c-panel");
@@ -168,7 +168,7 @@
     hint.append(h("span", "k", "/"), h("span", null, COMMANDS.map((c) => c.name).join(" · ")));
     root.append(header, panel, log, status, ctx, composer, hint);
 
-    const st = { sessionId: null, meta: null, items: new Map(), approvals: new Map(), hunkMask: new Map(), panel: [], busy: false, status: null, workspaceOpen: true, readOnly: false };
+    const st = { pending: { mode: null, scope: null }, sessionId: null, meta: null, items: new Map(), approvals: new Map(), hunkMask: new Map(), panel: [], busy: false, status: null, workspaceOpen: true, readOnly: false };
     let renderQueued = new Set(), rafPending = false;
 
     function empty() {
@@ -186,6 +186,7 @@
     function setConnection(ok, text) {
       const was = dot.classList.contains("on");
       dot.classList.toggle("on", !!ok); connText.textContent = text || (ok ? "connected" : "offline");
+      conn.title = connText.textContent; // narrow screens show only the dot
       if (ok && !was && !st.sessionId) void refreshThinking(); // a new chat: levels of the current model
     }
 
@@ -210,12 +211,25 @@
     function setMeta(m) {
       st.meta = m;
       title.textContent = m ? m.title : "Climber";
-      mode.textContent = m && m.approvalMode === "auto" ? "auto" : "manual";
-      mode.classList.toggle("auto", !!m && m.approvalMode === "auto");
-      hostChip.style.display = m && m.hostAccess ? "" : "none";
+      renderChips();
       if (m && st.thinking && (m.thinking || null) !== st.thinking.chosen) refreshThinking();
       setPanel(st.panel);
       host.onMeta && host.onMeta(m);
+    }
+
+    /** Approval mode and scope chips: the chat's settings, or for a new chat the ones it will start with. */
+    function renderChips() {
+      const m = st.meta;
+      const auto = m ? m.approvalMode === "auto" : st.pending.mode === "auto";
+      const computer = m ? !!m.hostAccess : !!st.pending.scope;
+      mode.textContent = auto ? "auto" : "manual";
+      mode.classList.toggle("auto", auto);
+      hostChip.textContent = computer ? "💻 computer" : "📁 project";
+      hostChip.classList.toggle("host", computer);
+      hostChip.title = computer
+        ? "Scope: the whole computer. The agent may read and write outside the project and its commands run without the project sandbox. Click to limit it to the project again."
+        : "Scope: this project. The agent works inside the project folder. Click to allow the whole computer.";
+      hostChip.style.display = st.readOnly ? "none" : "";
     }
 
     function setStatus(s) {
@@ -476,7 +490,7 @@
       st.sessionId = sessionId; st.items.clear(); st.approvals.clear();
       log.textContent = "";
       if (!sessionId) { setMeta(null); setStatus(null); empty(); void refreshThinking(); return; }
-      st.pendingThinking = null;
+      st.pendingThinking = null; st.pending = { mode: null, scope: null };
       const r = await host.rpc("session/open", { sessionId });
       setReadOnly(false);
       st.workspaceOpen = r.workspaceOpen !== false;
@@ -777,6 +791,7 @@
 
     function setReadOnly(on, why) {
       st.readOnly = !!on;
+      setTimeout(renderChips, 0);
       input.disabled = send.disabled = !!on;
       input.placeholder = on ? (why || "Read-only") : "Message Climber…  (/ for commands)";
     }
@@ -909,13 +924,17 @@
         }
         case "/compact": if (!need()) return; localNotice("Compacting…"); await host.rpc("session/compact", { sessionId: sid }).catch((e) => localNotice(String(e.message || e), "error")); return;
         case "/auto": {
-          if (!need()) return;
-          if (st.meta && st.meta.approvalMode === "auto") { localNotice("Auto approval is already on."); return; }
+          if ((st.meta && st.meta.approvalMode === "auto") || (!st.meta && st.pending.mode === "auto")) { localNotice("Auto approval is already on."); return; }
           confirmAuto(() => localNotice("Auto approval on: edits apply directly, commands are checked by the side model (unclear, git commit/push → you decide)."));
           return;
         }
-        case "/host": if (!need()) return; toggleHost(); return;
-        case "/manual": if (!need()) return; await host.rpc("session/setMode", { sessionId: sid, mode: "manual" }); localNotice("Manual approval: every edit and command asks you first."); return;
+        case "/scope": case "/host": { // /host: the old name
+          const a = args.trim().toLowerCase();
+          if (a && a !== "project" && a !== "computer") { localNotice("Usage: /scope project  or  /scope computer", "warn"); return; }
+          toggleScope(a ? a === "computer" : undefined);
+          return;
+        }
+        case "/manual": await applyMode("manual"); localNotice("Manual approval: every edit and command asks you first."); return;
         case "/model": { await modelPicker(); return; }
         case "/rewind": if (!need()) return; rewindPicker(); return;
         case "/hooks": {
@@ -1004,7 +1023,10 @@
         if (!st.sessionId) {
           if (!host.createSession) { localNotice("Pick a session first.", "warn"); input.value = text; return; }
           const id = await host.createSession();
-          const pending = st.pendingThinking; // chosen before the chat existed
+          // Chosen before the chat existed: thinking level, approval mode, scope.
+          const pending = st.pendingThinking, early = st.pending;
+          if (early.mode === "auto") await host.rpc("session/setMode", { sessionId: id, mode: "auto" }).catch(() => {});
+          if (early.scope) await host.rpc("session/setHostAccess", { sessionId: id, on: true }).catch((e) => localNotice(String(e.message || e), "error"));
           await open(id);
           if (pending) await host.rpc("session/setThinking", { sessionId: id, level: pending }).then(() => refreshThinking()).catch(() => {});
         }
@@ -1073,26 +1095,39 @@
     brand.onclick = () => host.onLogo && host.onLogo();
     newBtn.onclick = () => (host.onNewSession ? host.onNewSession() : open(null));
     /** Auto approval always needs a deliberate yes (chip and /auto alike); manual is instant. */
-    function confirmAuto(onDone) {
-      confirmBox("Turn on auto approval for this session?",
-        "Edits are applied without asking. Commands are checked by the side model and only run on its clear approval; anything unclear, outside the workspace, installing packages or changing git history (commit, push, …) still asks you.",
-        "Turn on auto", async () => { await host.rpc("session/setMode", { sessionId: st.sessionId, mode: "auto" }); onDone && onDone(); });
+    /** Approval mode: the chat's, or (new chat) the one it starts with. */
+    async function applyMode(modeName) {
+      if (st.sessionId) await host.rpc("session/setMode", { sessionId: st.sessionId, mode: modeName });
+      else { st.pending.mode = modeName; renderChips(); }
     }
-    /** Host access: a deliberate yes to turn on, instant off. */
-    function toggleHost() {
-      if (!st.sessionId || st.readOnly) return;
-      if (st.meta && st.meta.hostAccess) {
-        host.rpc("session/setHostAccess", { sessionId: st.sessionId, on: false }).then(() => localNotice("Host access off: the agent works inside the workspace again.")).catch((e) => localNotice(String(e.message || e), "error"));
+    function confirmAuto(onDone) {
+      confirmBox(st.sessionId ? "Turn on auto approval for this chat?" : "Start this chat with auto approval?",
+        "Edits are applied without asking. Commands are checked by the side model and only run on its clear approval; anything unclear, outside the project, installing packages or changing git history (commit, push, …) still asks you.",
+        "Turn on auto", async () => { await applyMode("auto"); onDone && onDone(); });
+    }
+    /** Scope project/computer: a deliberate yes to widen it, instant back to the project. */
+    async function applyScope(computer) {
+      if (st.sessionId) await host.rpc("session/setHostAccess", { sessionId: st.sessionId, on: computer });
+      else { st.pending.scope = computer; renderChips(); }
+    }
+    function toggleScope(want) {
+      if (st.readOnly) return;
+      const computer = st.meta ? !!st.meta.hostAccess : !!st.pending.scope;
+      const target = want === undefined ? !computer : want;
+      if (target === computer) { localNotice(computer ? "Scope is already the whole computer." : "Scope is already this project."); return; }
+      if (!target) {
+        applyScope(false).then(() => localNotice("Scope: this project. The agent works inside the project folder again.")).catch((e) => localNotice(String(e.message || e), "error"));
         return;
       }
-      confirmBox("Turn on host access for this chat?",
-        "The agent's file tools may read and write anywhere on this computer, and its commands run without the workspace sandbox (full environment, unrestricted network). Your approval mode still applies; git commit/push still ask. Only this chat is affected.",
-        "Turn on host access", async () => { await host.rpc("session/setHostAccess", { sessionId: st.sessionId, on: true }); localNotice("Host access on for this chat."); });
+      confirmBox("Let the agent work on the whole computer?",
+        "Its file tools may read and write anywhere on this computer, not just in the project, and its commands run without the project sandbox (full environment, unrestricted network). Your approval mode still applies; git commit/push still ask. Only this chat is affected.",
+        "Allow the whole computer", async () => { await applyScope(true); localNotice("Scope: the whole computer, for this chat."); });
     }
-    hostChip.onclick = toggleHost;
+    hostChip.onclick = () => toggleScope();
     mode.onclick = async () => {
-      if (!st.sessionId || st.readOnly) return;
-      if (st.meta && st.meta.approvalMode === "auto") { await host.rpc("session/setMode", { sessionId: st.sessionId, mode: "manual" }); return; }
+      if (st.readOnly) return;
+      const auto = st.meta ? st.meta.approvalMode === "auto" : st.pending.mode === "auto";
+      if (auto) { await applyMode("manual"); return; }
       confirmAuto();
     };
 

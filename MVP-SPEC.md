@@ -54,8 +54,8 @@
 - Side model is also used for **session/chat title generation**.
 - Side model unavailable, timeout, or unclear verdict: **fail closed to manual approval**. Default side-model timeout is **30 seconds, configurable**.
 - Side model runs on a **separate dedicated local inference endpoint on the workstation**, independent of the main model gateway.
-- Default shell mode: **project-only sandbox** (below) with manual/auto approval. **Manual approval is the default**; auto approval and host access are explicit per-session opt-ins, each confirmed in a dialog (`/auto`, `/host` or the header chips).
-- **Host access** (per session, `/host`): file tools may read and write outside the workspace, shell commands get the full environment and unrestricted network; outside paths and installs no longer force manual approval. Subagents inherit it. Shown as a red chip; switching it is audited.
+- Default shell mode: **project-only sandbox** (below) with manual/auto approval. **Manual approval is the default**; auto approval and scope "computer" are explicit per-session opt-ins, each confirmed in a dialog (`/auto`, `/scope` or the header chips; also before a new chat's first message).
+- **Scope** (per session, `/scope`, header chip "📁 project" / "💻 computer"; called host access internally): with "computer", file tools may read and write outside the workspace, shell commands get the full environment and unrestricted network; outside paths and installs no longer force manual approval. Subagents inherit it. Shown as a red chip; switching it is audited.
 - Git commands that change history, branches or remotes, or run hooks (commit, push, pull, merge, rebase, checkout, switch, cherry-pick, revert, am, reset, clean, hook settings) **always need a human approval, also in auto mode**; read-only git commands (status, diff, log) follow the normal rules.
 - Sandbox mode: harness operates **within the project but nothing outside** — the project boundary is the **workspace root**; absolute paths outside it are blocked, and **symlinks pointing outside are not followed**.
 - Sandbox enforcement is **Climber policy enforcement**; OS-level isolation (e.g. container-based, portable across operating systems) is an optional stronger mode **after the MVP**.
@@ -142,7 +142,7 @@
 - **Push:** standard Web Push + VAPID via the relay; iOS only when installed (16.4+).
 - **Screenshots:** free capture = this workspace's VS Code window, programs started from inside the workspace, and browser windows whose active tab is on localhost.
 - **Sandbox:** policy blocks outside-root file access; subprocesses get a workspace-safe environment; git hooks/package managers are approval-gated.
-- **Host access:** per-session only by default, configurable to per-workspace or global.
+- **Scope "computer":** per-session only by default, configurable to per-workspace or global.
 - **Auto approval:** structured whole-command verdict (approve/deny/unclear); unclear → manual.
 - **Approvals:** expiry runs from request creation (server timestamp); git approvals hash commit message + staged files, push bound to remote + branch; pending diffs are invalidated if the user edits the file.
 - **Webview:** strict CSP (nonce), allowlist message bridge, no raw HTML.
@@ -200,3 +200,6 @@
   select them (nothing model-specific in the code); chats pick one with the header chip or `/think`
   (subagents inherit it), the gateway adds its fields to every chat request, and the engine's
   default applies when a chat has none or the model lacks it. `/rename` renames a chat.
+- "Host access" is called **scope** in the clients: a chip that always shows "project" or
+  "computer" (`/scope`; `/host` still works). Approval mode and scope can be set in a new chat
+  before its first message; they apply when it is created.

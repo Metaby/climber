@@ -114,16 +114,17 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
   workspace and git commands that change history or remotes or discard work always ask, even in
   auto mode. These checks read the command text: they are a guard, not an OS-level sandbox, and do
   not see what a script or program does once it runs.
-- Host access (`/host`, per chat, confirmed) lifts the workspace boundary for that chat only.
+- Scope (`/scope` or the header chip, per chat, confirmed): "project" (default) keeps the agent in
+  the project folder; "computer" lifts that boundary for that chat only.
 - Every applied edit keeps a snapshot for Undo and rewind (laptop, 7 days). A rewind puts back only
   files that nobody else changed since; effects of shell commands stay.
-- Climber's own settings (`~/.climber`) are never changed without asking, also with host access in auto mode.
+- Climber's own settings (`~/.climber`) are never changed without asking, also with scope "computer" in auto mode.
 - The relay key travels in the `x-climber-key` header; the parts check each other's protocol
   number (`docs/PROTOCOL.md`).
 
 ## Slash commands
 
-`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/hooks` `/audit` `/version` `/id` `/think [level]` `/auto` `/host` `/manual`
+`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/hooks` `/audit` `/version` `/id` `/think [level]` `/auto` `/scope [project|computer]` `/manual`
 — type `/` for suggestions with explanations, or tap the command hint under the input for the list.
 
 ## Repository

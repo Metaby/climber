@@ -98,7 +98,7 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `status` | `status {busy, phase, line, ctx, tokPerSec, model}` | |
 | `approval` | `approval` | an approval is waiting (see below) |
 | `approval-done` | `id, decision, by` | |
-| `meta` | `session` | title, mode, host access, archived; `session.deleted` when deleted |
+| `meta` | `session` | title, mode, scope (`hostAccess`), archived; `session.deleted` when deleted |
 | `panel` | `entries` | the status panel |
 | `turn-end` | `text, ok` | |
 | `reset` | | the transcript was shortened (rewind): call `session/open` again |
