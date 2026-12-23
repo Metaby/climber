@@ -594,12 +594,12 @@ export class Agent {
   private async approve(s: Session, run: Run, item: ToolItem, info: ApprovalInfo): Promise<{ decision: Decision; hunks?: boolean[] }> {
     if (s.approvalMode === "auto" && !info.forceManual?.length && info.kind !== "status") {
       // Edits apply directly; screenshots only go to the user's own model and are not kept unless stored.
-      if (info.kind === "edit" || info.kind === "screenshot") { this.record(s, "approved", "auto-mode", info); return { decision: "approved" }; }
+      if (info.kind === "edit" || info.kind === "screenshot") { this.record(s, "approved", "auto-mode", info); item.approvedBy = "auto"; return { decision: "approved" }; }
       const side = info.kind === "shell" && info.command ? await this.d.sideModel?.().catch(() => null) : null;
       if (side && info.command) {
         this.setStatus(s, run, { phase: "approval", line: `checking command with the side model…` });
         const verdict = await assessCommand(info.command, `${side.endpoint.replace(/\/$/, "")}/chat/completions`, side.timeoutMs, fetch, side.id, side.headers, { workspaceRoot: s.workspaceRoot, shell: shellKind() });
-        if (verdict === "approve") { this.record(s, "approved", "side-model", info); return { decision: "approved" }; }
+        if (verdict === "approve") { this.record(s, "approved", "side-model", info); item.approvedBy = "side-model"; return { decision: "approved" }; }
         info = { ...info, forceManual: [verdict === "deny" ? "the side model flagged this command" : "the side model was unsure"] };
       }
     }
@@ -610,6 +610,7 @@ export class Agent {
     this.emit(s.id, { type: "approval", approval });
     const d = await decision;
     this.record(s, d, decidedBy(), info);
+    if (d === "approved") item.approvedBy = "user";
     this.emit(s.id, { type: "approval-done", id: approval.id, decision: d, by: decidedBy() });
     return { decision: d, hunks: hunks() };
   }

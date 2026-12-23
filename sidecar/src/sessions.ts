@@ -21,6 +21,8 @@ export type TranscriptItem =
       image?: string;
       /** Subagent attribution (nested display). */
       subagent?: { id: string; task: string };
+      /** Who approved it, when it needed approval: auto mode, the side model, or the user. */
+      approvedBy?: "auto" | "side-model" | "user";
       /** Snapshot id of an applied write (Undo), and whether it was undone. */
       undo?: string;
       undone?: boolean;

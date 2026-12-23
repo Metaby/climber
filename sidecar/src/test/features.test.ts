@@ -329,6 +329,25 @@ test("auto mode: the side model may approve ordinary commands, but never git com
   assert.match(ap.approval.forceManual.join(" "), /git/);
 });
 
+test("tool rows record who approved them: auto mode, side model or the user", async () => {
+  const { createServer } = await import("node:http");
+  const judge = createServer((_q, r) => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify({ choices: [{ message: { content: "approve" } }] })); });
+  await new Promise<void>((r) => judge.listen(0, "127.0.0.1", () => r()));
+  const port = (judge.address() as any).port;
+  const llm = new FnLlm((_m, n) => (n === 0 ? { calls: [{ name: "write_file", args: { path: "a.txt", content: "x" } }] }
+    : n === 1 ? { calls: [{ name: "run_shell", args: { command: "echo ok" } }] }
+    : n === 2 ? { calls: [{ name: "run_shell", args: { command: "git push origin main" } }] }
+    : n === 3 ? { calls: [{ name: "list_dir", args: { path: "." } }] } : { content: "done" }));
+  const t = setup(llm, { answer: () => ({ approved: true }), sidecar: { sideModel: async () => ({ endpoint: `http://127.0.0.1:${port}/v1`, id: "judge", timeoutMs: 5000 }) } });
+  const id = await t.newSession();
+  await t.sidecar.handle(t.client, { method: "session/setMode", params: { sessionId: id, mode: "auto" } });
+  await t.prompt(id, "go");
+  judge.close();
+  const r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
+  const tools = r.items.filter((i: any) => i.kind === "tool").map((i: any) => [i.name, i.approvedBy ?? null]);
+  assert.deepEqual(tools, [["write_file", "auto"], ["run_shell", "side-model"], ["run_shell", "user"], ["list_dir", null]]);
+});
+
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {
   const t = setup(new FnLlm(() => ({ content: "hi" })));
   const second = mkdtempSync(join(tmpdir(), "climber-fws4-"));

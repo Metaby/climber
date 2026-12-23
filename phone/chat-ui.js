@@ -265,6 +265,12 @@
         const row = h("div", "c-row " + it.status);
         const glyph = { running: "●", waiting: "?", ok: "✓", error: "✗", denied: "⊘" }[it.status] || "•";
         const hd = h("div", "h"); hd.append(h("span", "glyph", glyph), h("span", "ttl", it.title), h("span", "sum", it.summary || (it.status === "running" ? "running…" : it.status === "waiting" ? "waiting for approval" : "")));
+        if (it.approvedBy === "auto" || it.approvedBy === "side-model") {
+          // Subtle mark: approved without asking (auto mode) or after the side model checked the command.
+          const by = h("span", "c-by " + it.approvedBy, it.approvedBy === "auto" ? "auto" : "side model");
+          by.title = it.approvedBy === "auto" ? "Approved automatically (auto mode)" : "Approved by the side model (auto mode)";
+          hd.appendChild(by);
+        }
         if (it.undo && !it.undone && it.status === "ok" && !st.readOnly) {
           const u = h("button", "c-undo", "Undo"); u.title = "Put the file back as it was before this change";
           u.onclick = async (e) => {
