@@ -151,7 +151,7 @@ export class SidecarClient {
       if (!this.closedByUs) {
         this.onConnection(false, { error: "sidecar connection lost" });
         // Reconnect (starts a new sidecar if needed); panels resync on success.
-        setTimeout(() => this.ensure().catch((e) => this.onConnection(false, { error: String(e.message ?? e) })), 500);
+        setTimeout(() => this.reconnect(), 500);
       }
     };
     sock.on("close", onClose);
@@ -182,6 +182,22 @@ export class SidecarClient {
       child.unref();
     });
     child.unref();
+  }
+
+  private retryTimer: NodeJS.Timeout | null = null;
+  /**
+   * Reconnect after a lost connection, and keep trying every 15 s if that fails (e.g. another
+   * window starts the sidecar a moment later, or this window's own copy could not start one):
+   * never give up silently while the window is open.
+   */
+  private reconnect(): void {
+    this.ensure().then(
+      () => { if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; } },
+      (e) => {
+        this.onConnection(false, { error: String(e.message ?? e) });
+        if (!this.retryTimer && !this.closedByUs) this.retryTimer = setTimeout(() => { this.retryTimer = null; this.reconnect(); }, 15_000);
+      },
+    );
   }
 
   private idleWatch: NodeJS.Timeout | null = null;
@@ -218,5 +234,9 @@ export class SidecarClient {
     });
   }
 
-  dispose(): void { if (this.idleWatch) { clearInterval(this.idleWatch); this.idleWatch = null; } this.drop(); }
+  dispose(): void {
+    if (this.idleWatch) { clearInterval(this.idleWatch); this.idleWatch = null; }
+    if (this.retryTimer) { clearTimeout(this.retryTimer); this.retryTimer = null; }
+    this.drop();
+  }
 }
