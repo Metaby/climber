@@ -598,6 +598,21 @@ test("status timer: checks go to the status panel, approvals are remembered, ski
   assert.equal(before.approvalMode, "manual");
 });
 
+test("status/dismiss removes one status entry or all of a chat's", async () => {
+  const llm = new FnLlm((_m, n) => (n === 0 ? { calls: [{ name: "update_status", args: { phase: "a", text: "first" } }, { name: "update_status", args: { phase: "b", text: "second", progress: 40 } }] } : { content: "ok" }));
+  const t = setup(llm);
+  const id = await t.newSession();
+  await t.prompt(id, "go");
+  let r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
+  assert.equal(r.panel.length, 2);
+  assert.equal(r.panel[1].progress, 40, "explicit progress");
+  assert.deepEqual(await t.sidecar.handle(t.client, { method: "status/dismiss", params: { sessionId: id, at: r.panel[0].at, text: "first" } }), { removed: 1 });
+  r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
+  assert.deepEqual(r.panel.map((e: any) => e.text), ["second"]);
+  await t.sidecar.handle(t.client, { method: "status/dismiss", params: { sessionId: id } });
+  assert.equal(((await t.sidecar.handle(t.client, { method: "status/overview", params: {} })) as any).sessions.length, 0, "no card left");
+});
+
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {
   const t = setup(new FnLlm(() => ({ content: "hi" })));
   const second = mkdtempSync(join(tmpdir(), "climber-fws4-"));

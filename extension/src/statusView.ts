@@ -56,9 +56,7 @@ function statusHtml(nonce: string, cspSource: string): string {
   .empty { color: var(--vscode-descriptionForeground); padding: 6px 4px; line-height: 1.5; }
   .empty code { font-family: var(--vscode-editor-font-family); }
   .card { border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.25)); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; background: var(--vscode-sideBar-background); }
-  .card.live { border-left: 3px solid var(--vscode-focusBorder); animation: pulse 3.2s ease-in-out infinite; }
-  @keyframes pulse { 0%, 100% { background: var(--vscode-sideBar-background); } 50% { background: var(--vscode-list-hoverBackground); } }
-  @media (prefers-reduced-motion: reduce) { .card.live { animation: none; } }
+  .card.live { border-left: 3px solid var(--vscode-focusBorder); }
   .card.waiting { border-left: 3px solid var(--vscode-charts-yellow); }
   .head { display: flex; align-items: baseline; gap: 6px; cursor: pointer; }
   .title { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -71,8 +69,7 @@ function statusHtml(nonce: string, cspSource: string): string {
   .bar { height: 4px; margin-top: 6px; border-radius: 2px; background: var(--vscode-editorWidget-border, rgba(128,128,128,.25)); overflow: hidden; }
   .bar > div { height: 100%; background: var(--vscode-progressBar-background); transition: width .6s ease; }
   .timer { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 11.5px; color: var(--vscode-descriptionForeground); }
-  .timer .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-focusBorder); flex: none; animation: blink 1.6s ease-in-out infinite; }
-  @keyframes blink { 50% { opacity: .3; } }
+  .timer .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--vscode-focusBorder); flex: none; }
   .timer .t { flex: 1; min-width: 0; }
   .timer b { color: var(--vscode-foreground); font-weight: 600; }
   button { font: inherit; font-size: 11px; color: var(--vscode-button-secondaryForeground); background: var(--vscode-button-secondaryBackground); border: 0; border-radius: 3px; padding: 2px 8px; cursor: pointer; }
@@ -111,6 +108,8 @@ function statusHtml(nonce: string, cspSource: string): string {
       const entries = s.entries.filter((e) => e.text && e.text.trim());
       const last = entries[entries.length - 1];
       const card = el("div", "card" + (s.timers.length ? " live" : "") + (s.waiting ? " waiting" : ""));
+      // Right-click menus (package.json "webview/context"): dismiss one entry, or all of this chat's.
+      card.dataset.vscodeContext = JSON.stringify({ webviewSection: "statusCard", sessionId: s.id, preventDefaultContextMenuItems: true });
       const head = el("div", "head");
       head.title = "Open this chat";
       head.onclick = () => vscode.postMessage({ type: "open", sessionId: s.id });
@@ -120,8 +119,10 @@ function statusHtml(nonce: string, cspSource: string): string {
       if (last) { const w = el("span", "when", ago(last.at, now)); w.title = new Date(last.at).toLocaleString(); head.appendChild(w); }
       card.appendChild(head);
       if (last) {
-        card.appendChild(el("div", "phase", last.phase));
-        card.appendChild(el("div", "text", last.text));
+        const lastBox = el("div", "entry");
+        lastBox.dataset.vscodeContext = JSON.stringify({ webviewSection: "statusEntry", sessionId: s.id, at: last.at, text: last.text, preventDefaultContextMenuItems: true });
+        lastBox.append(el("div", "phase", last.phase), el("div", "text", last.text));
+        card.appendChild(lastBox);
         if (typeof last.progress === "number") {
           const bar = el("div", "bar"); const f = el("div"); f.style.width = Math.max(1, Math.min(100, last.progress)) + "%"; bar.appendChild(f); card.appendChild(bar);
         }
@@ -145,7 +146,12 @@ function statusHtml(nonce: string, cspSource: string): string {
         d.ontoggle = () => { if (d.open) openHist.add(s.id); else openHist.delete(s.id); };
         d.appendChild(el("summary", null, earlier.length + " earlier"));
         const ul = el("ul", "hist");
-        for (const e of earlier) { const li = el("li"); li.append(el("span", "at", hm(e.at)), el("span", "tx", (e.phase ? e.phase + ": " : "") + e.text)); ul.appendChild(li); }
+        for (const e of earlier) {
+          const li = el("li"); li.append(el("span", "at", hm(e.at)), el("span", "tx", (e.phase ? e.phase + ": " : "") + e.text));
+          li.dataset.vscodeContext = JSON.stringify({ webviewSection: "statusEntry", sessionId: s.id, at: e.at, text: e.text, preventDefaultContextMenuItems: true });
+          li.title = "Right-click to dismiss";
+          ul.appendChild(li);
+        }
         d.appendChild(ul);
         card.appendChild(d);
       }

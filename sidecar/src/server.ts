@@ -516,6 +516,18 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         const w = await agent.createStatusTimer(s, { everyMin: Number(p.everyMinutes), forMin: p.forMinutes === undefined ? undefined : Number(p.forMinutes), task: String(p.task ?? ""), by: "user" });
         return { timer: w };
       }
+      case "status/dismiss": {
+        // Remove one status entry (at) or all of a chat's entries from its status panel.
+        const s = requireSession(p.sessionId);
+        const before = s.panel?.length ?? 0;
+        if (typeof p.at === "number") {
+          // Exactly one entry (two can share a millisecond): the first with this time (and text, if given).
+          const i = (s.panel ?? []).findIndex((e) => e.at === p.at && (typeof p.text !== "string" || e.text === p.text));
+          if (i >= 0) s.panel = [...s.panel!.slice(0, i), ...s.panel!.slice(i + 1)];
+        } else s.panel = [];
+        if (s.panel.length !== before) { store.saveNow(s); emit(s.id, { type: "panel", entries: s.panel }); }
+        return { removed: before - s.panel.length };
+      }
       case "status/overview": {
         // Every chat of these folders with status entries or a running status timer, newest first.
         const roots = Array.isArray(p.workspaceRoots) ? p.workspaceRoots.map((r: unknown) => norm(String(r))) : null;

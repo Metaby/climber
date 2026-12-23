@@ -93,6 +93,14 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "climber.dismissStatusEntry",
+        "title": "Dismiss"
+      },
+      {
+        "command": "climber.dismissStatusChat",
+        "title": "Dismiss All of This Chat"
+      },
+      {
         "command": "climber.renameSession",
         "title": "Rename",
         "icon": "$(edit)"
@@ -206,6 +214,18 @@
           "group": "overflow@3"
         }
       ],
+      "webview/context": [
+        {
+          "command": "climber.dismissStatusEntry",
+          "when": "webviewId == 'climber.status' && webviewSection == 'statusEntry'",
+          "group": "1_dismiss@1"
+        },
+        {
+          "command": "climber.dismissStatusChat",
+          "when": "webviewId == 'climber.status' && (webviewSection == 'statusEntry' || webviewSection == 'statusCard')",
+          "group": "1_dismiss@2"
+        }
+      ],
       "view/item/context": [
 
         {
@@ -230,6 +250,14 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "climber.dismissStatusEntry",
+          "when": "false"
+        },
+        {
+          "command": "climber.dismissStatusChat",
+          "when": "false"
+        },
 
         {
           "command": "climber.refreshStatus",

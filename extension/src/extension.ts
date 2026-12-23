@@ -553,6 +553,17 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("climber.refreshSessions", () => sessionsView.refresh()),
     vscode.commands.registerCommand("climber.searchSessions", () => searchChats()),
     vscode.commands.registerCommand("climber.refreshStatus", () => statusView.refresh()),
+    // Right-click in the Status view: the webview element's context (sessionId, at) is the argument.
+    vscode.commands.registerCommand("climber.dismissStatusEntry", async (c: any) => {
+      if (!c?.sessionId || typeof c.at !== "number") return;
+      await client.call("status/dismiss", { sessionId: c.sessionId, at: c.at, text: c.text }).catch((e) => vscode.window.showErrorMessage(`Climber: ${(e as Error).message}`));
+      statusView.refresh(true);
+    }),
+    vscode.commands.registerCommand("climber.dismissStatusChat", async (c: any) => {
+      if (!c?.sessionId) return;
+      await client.call("status/dismiss", { sessionId: c.sessionId }).catch((e) => vscode.window.showErrorMessage(`Climber: ${(e as Error).message}`));
+      statusView.refresh(true);
+    }),
 
     vscode.commands.registerCommand("climber.renameSession", async (s: any) => {
       if (!s?.id) return;
