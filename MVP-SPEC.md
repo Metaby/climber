@@ -65,7 +65,7 @@
 ## Media
 - MVP media: **text + images/screenshots**; audio/video later.
 - Capability negotiation is per model. If the selected model has **no vision capability, screenshot capture is blocked** and the agent/user are notified.
-- Agent screenshot capture needs **no approval only for project windows**: the VS Code window of the session's workspace, a program whose executable lies inside the workspace, and a browser whose active tab shows a localhost page (read from the address bar). Capture of anything else requires approval, bound to that exact window.
+- Agent screenshot capture needs **no approval only for project windows**: the VS Code window of the session's workspace, a program whose executable lies inside the workspace, and a browser whose active tab shows a localhost page (read from the address bar). Capture of anything else requires approval in manual mode, bound to that exact window; in auto mode screenshots need no approval (they go only to the user's own model and are ephemeral unless stored). Asking to capture a window named like an image file of the workspace attaches that file instead.
 - Switching to a model without vision keeps earlier screenshots in a running chat; such a chat may fail with that model (accepted).
 - Screenshots are **ephemeral by default** — sent to the model only, not stored, not visible on the phone. Storing a screenshot (and making it visible on the phone via the relay) is an explicit per-capture opt-in.
 - Later audio support retains the no-approval audio input rule; agent-initiated microphone/audio capture requires approval.
