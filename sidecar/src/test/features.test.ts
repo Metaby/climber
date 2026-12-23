@@ -519,3 +519,24 @@ test("auto-compaction: at the model's threshold older messages become a summary;
   assert.ok(s.items.some((i) => i.kind === "notice" && /Context compacted/.test(i.text)));
   assert.match(await t.prompt(id, "third request"), /^answer/);
 });
+
+test("write guard survives a sidecar restart: files read before it can be written after it", async () => {
+  const llm = new FnLlm((m, n) => {
+    if (n === 0) return { calls: [{ name: "read_file", args: { path: "game.html" } }] };
+    if (n === 1) return { content: "read it" };
+    if (n === 2) return { calls: [{ name: "write_file", args: { path: "game.html", content: "<p>3D</p>\n" } }] };
+    return { content: String(lastTool(m)?.content ?? "").slice(0, 60) };
+  });
+  const t = setup(llm);
+  writeFileSync(join(t.ws, "game.html"), "<p>2D</p>\n");
+  const id = await t.newSession();
+  await t.prompt(id, "look at it");
+  t.sidecar.store.flush();
+  // A new sidecar on the same data (a restart) continues the chat.
+  const again = createSidecar({ dataDir: t.dataDir, version: "0.3.0", build: "test", getLlm: async () => llm, watcherIntervalMs: null, resumeDelayMs: 0 });
+  const c = again.addClient("test", (_sid, ev) => { if (ev.type === "approval") void again.handle(c, { method: "approval/respond", params: { id: ev.approval.id, approved: true } }); });
+  c.kind = "vscode"; c.workspaces.add(t.ws);
+  const r = (await again.handle(c, { method: "session/prompt", params: { sessionId: id, text: "now make it 3D", wait: true } })) as any;
+  assert.doesNotMatch(r.text, /read .* before changing it/);
+  assert.equal(readFileSync(join(t.ws, "game.html"), "utf8"), "<p>3D</p>\n");
+});

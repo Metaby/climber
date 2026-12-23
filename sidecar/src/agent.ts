@@ -133,6 +133,7 @@ export class Agent {
     let w = this.workspaces.get(s.id);
     if (!w) {
       w = new Workspace(s.workspaceRoot);
+      w.readHashes = (s.readHashes ??= {});
       const snaps = this.d.snapshots;
       if (snaps && !s.parentId) w.snapshots = { save: (full, before, after) => snaps.save(s.id, full, before, after) };
       this.workspaces.set(s.id, w);

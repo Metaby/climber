@@ -55,6 +55,8 @@ export interface Session extends SessionMeta {
   pendingQuestion?: string;
   /** Notes for the model (e.g. an undone edit), added to the next message. */
   pendingNotes?: string[];
+  /** Write guard: hash of each file as the agent last read or wrote it (kept across restarts). */
+  readHashes?: Record<string, string>;
   titled: boolean;
   messages: ChatMessage[];
   summary: string | null;

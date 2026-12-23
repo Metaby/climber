@@ -22,7 +22,12 @@ function hash(content: string): string {
 export class Workspace {
   readonly root: string;
   private readonly realRoot: string;
-  private lastReadHash = new Map<string, string>();
+  /**
+   * Content hash of each file as the agent last read or wrote it (the write guard). The agent
+   * passes the session's own object, so it is saved with the session and survives a restart
+   * (otherwise a write right after a restart is refused although the agent knows the file).
+   */
+  readHashes: Record<string, string> = {};
   /** Host access (per-session opt-in): paths outside the root are allowed, links followed. */
   hostAccess = false;
   /** Snapshot store for approved writes (set by the agent; Undo). */
@@ -60,7 +65,7 @@ export class Workspace {
   read(p: string): string {
     const full = this.resolve(p);
     const content = readFileSync(full, "utf8");
-    this.lastReadHash.set(full.toLowerCase(), hash(content));
+    this.readHashes[full.toLowerCase()] = hash(content);
     return content;
   }
 
@@ -68,7 +73,7 @@ export class Workspace {
   checkFresh(full: string): string | null {
     if (!existsSync(full)) return null;
     const current = readFileSync(full, "utf8");
-    const seen = this.lastReadHash.get(full.toLowerCase());
+    const seen = this.readHashes[full.toLowerCase()];
     if (!seen) throw new FileConflictError(`read ${this.rel(full)} before changing it`);
     if (seen !== hash(current)) throw new FileConflictError(`${this.rel(full)} changed on disk since you last read it; read it again`);
     return current;
@@ -77,7 +82,7 @@ export class Workspace {
   write(full: string, content: string): void {
     mkdirSync(dirname(full), { recursive: true });
     writeFileSync(full, content);
-    this.lastReadHash.set(full.toLowerCase(), hash(content));
+    this.readHashes[full.toLowerCase()] = hash(content);
   }
 
   /** Kept for the old API/tests: apply a single replacement with the write guard. */
