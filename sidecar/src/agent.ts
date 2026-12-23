@@ -1,5 +1,5 @@
-import { readFileSync, statSync } from "node:fs";
-import { extname } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { extname, join } from "node:path";
 import { contentText, type ChatMessage, type ContentPart, type Llm, type StreamResult } from "./llm.js";
 import type { Journal } from "./journal.js";
 import { Approvals, type Decision, type PendingApproval } from "./approvals.js";
@@ -56,6 +56,26 @@ export interface AgentDeps {
 }
 
 export interface SideModel { endpoint: string; id: string; timeoutMs: number; headers?: Record<string, string>; }
+
+const IMAGE_TYPES: Record<string, string> = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+const FIND_SKIP = new Set([".git", "node_modules", "dist", "out", "build", ".next", ".venv", "venv", "__pycache__", "target"]);
+/** A file with this name (case-insensitive) somewhere in the workspace, breadth-first, bounded. */
+function findWorkspaceFile(root: string, name: string): string | null {
+  const want = name.toLowerCase().replace(/^.*[\\/]/, "");
+  const queue = [root];
+  let seen = 0;
+  while (queue.length && seen < 20_000) {
+    const dir = queue.shift()!;
+    let entries: import("node:fs").Dirent[];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const e of entries) {
+      seen++;
+      if (e.isFile() && e.name.toLowerCase() === want) return join(dir, e.name);
+      if (e.isDirectory() && !FIND_SKIP.has(e.name) && !e.isSymbolicLink()) queue.push(join(dir, e.name));
+    }
+  }
+  return null;
+}
 
 const newId = (p: string) => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
@@ -562,7 +582,8 @@ export class Agent {
 
   private async approve(s: Session, run: Run, item: ToolItem, info: ApprovalInfo): Promise<{ decision: Decision; hunks?: boolean[] }> {
     if (s.approvalMode === "auto" && !info.forceManual?.length && info.kind !== "status") {
-      if (info.kind === "edit") { this.record(s, "approved", "auto-mode", info); return { decision: "approved" }; }
+      // Edits apply directly; screenshots only go to the user's own model and are not kept unless stored.
+      if (info.kind === "edit" || info.kind === "screenshot") { this.record(s, "approved", "auto-mode", info); return { decision: "approved" }; }
       const side = info.kind === "shell" && info.command ? await this.d.sideModel?.().catch(() => null) : null;
       if (side && info.command) {
         this.setStatus(s, run, { phase: "approval", line: `checking command with the side model…` });
@@ -727,37 +748,41 @@ export class Agent {
     }
 
     // Show an image file from the workspace in the chat (and to the model, when it has vision).
+    const attachImage = async (full: string, captionIn: string, note = ""): Promise<ToolOutput> => {
+      const ws = this.ws(s);
+      const mime = IMAGE_TYPES[extname(full).toLowerCase()];
+      if (!mime) throw new Error("attach_image supports PNG, JPEG, GIF and WebP files");
+      const size = statSync(full).size;
+      if (size > 5 * 1024 * 1024) throw new Error(`the image is ${(size / 1048576).toFixed(1)} MB; scale it below 5 MB first`);
+      const dataUrl = `data:${mime};base64,${readFileSync(full).toString("base64")}`;
+      const rel = ws.rel(full);
+      const caption = captionIn.trim() ? captionIn.trim().slice(0, 200) : rel;
+      this.audit("image-attached", `${s.id}: ${rel}`);
+      const vision = llm().info.vision;
+      return {
+        result: `${note}${rel} is shown to the user in the chat${vision ? "; the image follows" : " (you cannot see it: the current model has no vision)"}.`,
+        summary: `${caption} · ${Math.round(size / 1024)} KB`,
+        image: dataUrl,
+        ...(vision ? { attach: dataUrl } : {}),
+      };
+    };
     if (kind !== "subagent") {
       tools.push(fn("attach_image", "Show an image file (PNG, JPEG, GIF, WebP) in the chat, e.g. a screenshot you rendered with a headless browser or a generated chart. The user sees it in VS Code and on the phone; you see it too when the model has vision. Use this instead of opening the file in a window to capture it.",
         { path: { type: "string", description: "Image file, relative to the workspace" }, caption: { type: "string", description: "Short caption shown with the image" } }, ["path"],
-        (a) => ({ execute: async () => {
-          const ws = this.ws(s);
-          const full = ws.resolve(String(a.path ?? ""));
-          const mime = ({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" } as Record<string, string>)[extname(full).toLowerCase()];
-          if (!mime) throw new Error("attach_image supports PNG, JPEG, GIF and WebP files");
-          const size = statSync(full).size;
-          if (size > 5 * 1024 * 1024) throw new Error(`the image is ${(size / 1048576).toFixed(1)} MB; scale it below 5 MB first`);
-          const dataUrl = `data:${mime};base64,${readFileSync(full).toString("base64")}`;
-          const rel = ws.rel(full);
-          const caption = typeof a.caption === "string" && a.caption.trim() ? a.caption.trim().slice(0, 200) : rel;
-          this.audit("image-attached", `${s.id}: ${rel}`);
-          const vision = llm().info.vision;
-          return {
-            result: `${rel} is shown to the user in the chat${vision ? "; the image follows" : " (you cannot see it: the current model has no vision)"}.`,
-            summary: `${caption} · ${Math.round(size / 1024)} KB`,
-            image: dataUrl,
-            ...(vision ? { attach: dataUrl } : {}),
-          };
-        } })));
+        (a) => ({ execute: async () => attachImage(this.ws(s).resolve(String(a.path ?? "")), typeof a.caption === "string" ? a.caption : "") })));
     }
 
     // Screenshots (vision models only).
-    tools.push(fn("screenshot", "Capture a window and look at it. No approval for project windows: this workspace's VS Code window (the default), a program started from inside the workspace, and a browser showing a localhost page (put the page in the active tab first). Other windows need the user's approval. Screenshots are not kept unless store is true.",
+    tools.push(fn("screenshot", "Capture a running window and look at it. No approval for project windows: this workspace's VS Code window (the default), a program started from inside the workspace, and a browser showing a localhost page (put the page in the active tab first); in auto mode no approval at all. To show an image FILE (e.g. a PNG you rendered), do not open it in a window: use attach_image. Screenshots are not kept unless store is true.",
       { window: { type: "string", description: "Part of the window title; omit for this workspace's VS Code window" }, store: { type: "boolean", description: "Keep it in the chat (visible on the phone)" } }, [],
       async (a) => {
+        const want = typeof a.window === "string" ? a.window.toLowerCase() : "";
+        // Asking for a window that shows an image file of the workspace ("shot.png"): attach the
+        // file itself; no window, no approval (models tend to open images just to capture them).
+        const asFile = want && IMAGE_TYPES[extname(want.trim()).toLowerCase()] ? findWorkspaceFile(s.workspaceRoot, want.trim()) : null;
+        if (asFile) return { execute: () => attachImage(asFile, "", "That is an image file in the workspace, so it was attached directly (next time use attach_image; no window needed). ") };
         if (!llm().info.vision) throw new Error(`the current model (${llm().info.id}) has no vision, so screenshots are blocked`);
         if (process.platform !== "win32") throw new Error("screenshots are only supported on Windows");
-        const want = typeof a.window === "string" ? a.window.toLowerCase() : "";
         const wins = await listWindows();
         const w = want ? wins.find((x) => x.title.toLowerCase().includes(want)) : wins.find((x) => classifyWindow(x, s.workspaceRoot) === "vscode-workspace");
         if (!w) throw new Error(want ? `no window title contains "${a.window}"; open windows: ${wins.map((x) => x.title).slice(0, 15).join(" | ")}` : "the VS Code window of this workspace was not found");

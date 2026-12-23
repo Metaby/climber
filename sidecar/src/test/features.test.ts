@@ -540,3 +540,16 @@ test("write guard survives a sidecar restart: files read before it can be writte
   assert.doesNotMatch(r.text, /read .* before changing it/);
   assert.equal(readFileSync(join(t.ws, "game.html"), "utf8"), "<p>3D</p>\n");
 });
+
+test("screenshots: auto mode needs no approval; asking for an image file's window attaches the file", async () => {
+  let n = 0;
+  const llm = new FnLlm(() => (n++ === 0 ? { calls: [{ name: "screenshot", args: { window: "shot_game.png", store: true } }] } : { content: "done" }));
+  const t = setup(llm, { answer: () => null }); // nobody answers: an approval would hang the turn
+  writeFileSync(join(t.ws, "shot_game.png"), Buffer.from("89504e470d0a1a0a", "hex"));
+  const id = await t.newSession();
+  await t.prompt(id, "show me the game");
+  const row = t.sidecar.store.get(id)!.items.find((i) => i.kind === "tool" && i.name === "screenshot") as any;
+  assert.equal(row.status, "ok");
+  assert.match(row.image, /^data:image\/png;base64,/);
+  assert.ok(!t.events.some((e) => e.type === "approval"), "no approval for a workspace image");
+});

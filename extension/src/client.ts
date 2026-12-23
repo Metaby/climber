@@ -77,6 +77,17 @@ export class SidecarClient {
       }
       const init = await this.call<any>("initialize", { clientVersion: "0.3.0", protocol: PROTOCOL, kind: "vscode", workspaces: this.cfg().workspaces });
       if (isOlder(init.build, want)) {
+        // Never interrupt a working agent for an update: use the running sidecar and replace it
+        // once no session is busy (a window opened mid-task would otherwise pause that task).
+        const busy = await this.call<any>("session/list", {}).then((r) => (r.sessions ?? []).some((x: any) => x.busy)).catch(() => false);
+        if (busy) {
+          this.log(`sidecar build ${init.build} is older than ${want}, but an agent is working; replacing it once it is idle`);
+          this.replaceWhenIdle(want);
+          this.restartFailures = 0;
+          this.model = init.model;
+          this.onConnection(true, { model: init.model, relayProblem: init.relayProblem });
+          return;
+        }
         this.log(`sidecar build ${init.build} is stale (want ${want}); restarting it`);
         await this.call("sidecar/shutdown", {}).catch(() => {});
         this.drop();
@@ -173,6 +184,22 @@ export class SidecarClient {
     child.unref();
   }
 
+  private idleWatch: NodeJS.Timeout | null = null;
+  /** Poll until no agent is working, then restart onto the newer build. */
+  private replaceWhenIdle(want: string): void {
+    if (this.idleWatch) return;
+    this.idleWatch = setInterval(async () => {
+      if (!this.connected) return;
+      const r = await this.call<any>("session/list", {}).catch(() => null);
+      if (!r || (r.sessions ?? []).some((x: any) => x.busy)) return;
+      const ping = await this.call<any>("ping", {}).catch(() => null);
+      if (this.idleWatch) { clearInterval(this.idleWatch); this.idleWatch = null; }
+      if (ping && !isOlder(ping.build, want)) return; // someone else already updated it
+      this.log("agents are idle; restarting the sidecar onto the newer build");
+      await this.restart().catch((e) => this.log(`restart failed: ${e.message ?? e}`));
+    }, 15_000);
+  }
+
   async restart(): Promise<void> {
     if (this.connected) { await this.call("sidecar/shutdown", {}).catch(() => {}); this.drop(); }
     for (let i = 0; i < 25 && (await this.tryConnect(true)); i++) await sleep(200);
@@ -191,5 +218,5 @@ export class SidecarClient {
     });
   }
 
-  dispose(): void { this.drop(); }
+  dispose(): void { if (this.idleWatch) { clearInterval(this.idleWatch); this.idleWatch = null; } this.drop(); }
 }
