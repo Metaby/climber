@@ -435,6 +435,7 @@ export class Agent {
         this.setStatus(s, run, { line });
       };
       const schedule = () => { if (!flushTimer) flushTimer = setTimeout(flush, 80); };
+      let preparing = "";
       this.setStatus(s, run, { phase: "thinking", line: "thinking…" });
       try {
         const res = await llm().stream(messages, tools, {
@@ -452,7 +453,13 @@ export class Agent {
             live.answer.text += t; pending.text += t;
             schedule();
           },
-          onToolCallStart: (name) => { run.status.phase = "tool"; run.status.line = `preparing ${name}…`; schedule(); },
+          onToolCallStart: (name) => { preparing = name; run.status.phase = "tool"; run.status.line = `preparing ${name}…`; schedule(); },
+          onProgress: (n, rate) => {
+            run.status.tokPerSec = rate;
+            // A long tool call (e.g. writing a big file) shows that it is still moving.
+            if (run.status.phase === "tool" && preparing) run.status.line = `preparing ${preparing}… ${n.toLocaleString("en-US")} tokens`;
+            schedule();
+          },
         }, signal);
         if (flushTimer) { clearTimeout(flushTimer); flush(); }
         if (live.thinking || live.answer) this.d.store.save(s);

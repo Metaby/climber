@@ -38,6 +38,8 @@ export interface StreamHandlers {
   onContent?: (delta: string) => void;
   onReasoning?: (delta: string) => void;
   onToolCallStart?: (name: string) => void;
+  /** Live generation speed while streaming (about once a second): tokens so far and tokens/s. */
+  onProgress?: (tokens: number, tokPerSec: number) => void;
 }
 
 export interface ModelInfo {
@@ -97,6 +99,10 @@ export class HttpLlm implements Llm {
       promptTokens: 0, completionTokens: 0, tokPerSec: null,
     };
     const calls: { id: string; name: string; args: string }[] = [];
+    // Live speed: one streamed delta is about one token (llama.cpp sends one per chunk); measured
+    // from the first token, so prompt processing does not count. The server's own figure replaces
+    // it at the end (timings).
+    let tokens = 0, firstAt = 0, lastReport = 0;
     const decoder = new TextDecoder();
     let buf = "";
 
@@ -127,6 +133,14 @@ export class HttpLlm implements Llm {
           if (first) h.onToolCallStart?.(calls[i].name);
         }
         if (tc.function?.arguments) calls[i].args += tc.function.arguments;
+      }
+      if (delta.reasoning_content || delta.content || delta.tool_calls?.some((tc: any) => tc.function?.arguments)) {
+        const now = Date.now();
+        if (!tokens++) firstAt = now;
+        if (h.onProgress && tokens > 8 && now - lastReport >= 1000 && now > firstAt) {
+          lastReport = now;
+          h.onProgress(tokens, (tokens - 1) / ((now - firstAt) / 1000));
+        }
       }
       if (choice?.finish_reason) out.finishReason = choice.finish_reason;
       if (chunk.usage) {

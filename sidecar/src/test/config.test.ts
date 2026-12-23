@@ -82,3 +82,27 @@ test("model access: direct endpoints without a relay", async () => {
   assert.equal((await access.models.switchTo("x")).ok, false);
   server.close();
 });
+
+test("streaming reports a live tokens/s while the reply is still coming", async () => {
+  const { createServer } = await import("node:http");
+  const { HttpLlm } = await import("../llm.js");
+  const server = createServer(async (_q, r) => {
+    r.writeHead(200, { "content-type": "text/event-stream" });
+    for (let i = 0; i < 30; i++) {
+      const delta = i < 10 ? { content: "x" } : { tool_calls: [{ index: 0, ...(i === 10 ? { id: "c1", function: { name: "write_file", arguments: "{" } } : { function: { arguments: "a" } }) }] };
+      r.write(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`);
+      await new Promise((res) => setTimeout(res, 50));
+    }
+    r.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "tool_calls" }], timings: { predicted_n: 30, predicted_per_second: 19.5 } })}\n\ndata: [DONE]\n\n`);
+    r.end();
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
+  try {
+    const llm = new HttpLlm({ baseUrl: `http://127.0.0.1:${(server.address() as any).port}/v1`, id: "m", contextSize: 1000, vision: false });
+    const live: number[] = [];
+    const res = await llm.stream([{ role: "user", content: "hi" }], [], { onProgress: (_n, rate) => live.push(rate) });
+    assert.ok(live.length >= 1, "at least one live figure during the stream");
+    assert.ok(live.every((r) => r > 10 && r < 30), `about 20 tok/s, got ${live.map(Math.round)}`);
+    assert.equal(res.tokPerSec, 19.5, "the server's own figure at the end");
+  } finally { server.close(); }
+});
