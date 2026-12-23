@@ -178,11 +178,16 @@
       log.appendChild(e);
     }
     empty();
+    setTimeout(() => { if (!st.sessionId) void refreshThinking(); }, 0); // new chat tab: show the levels before the first message
 
     const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
     const scroll = (force) => { if (force || nearBottom()) requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; }); };
 
-    function setConnection(ok, text) { dot.classList.toggle("on", !!ok); connText.textContent = text || (ok ? "connected" : "offline"); }
+    function setConnection(ok, text) {
+      const was = dot.classList.contains("on");
+      dot.classList.toggle("on", !!ok); connText.textContent = text || (ok ? "connected" : "offline");
+      if (ok && !was && !st.sessionId) void refreshThinking(); // a new chat: levels of the current model
+    }
 
     function setPanel(entries) {
       st.panel = entries || [];
@@ -470,7 +475,8 @@
     async function open(sessionId) {
       st.sessionId = sessionId; st.items.clear(); st.approvals.clear();
       log.textContent = "";
-      if (!sessionId) { setMeta(null); setStatus(null); empty(); st.thinking = null; thinkChip.style.display = "none"; return; }
+      if (!sessionId) { setMeta(null); setStatus(null); empty(); void refreshThinking(); return; }
+      st.pendingThinking = null;
       const r = await host.rpc("session/open", { sessionId });
       setReadOnly(false);
       st.workspaceOpen = r.workspaceOpen !== false;
@@ -697,9 +703,21 @@
     // ---- thinking level (per chat; the levels come from the relay config of the current model)
     async function refreshThinking() {
       const sid = st.sessionId;
-      if (!sid || st.readOnly) { st.thinking = null; thinkChip.style.display = "none"; return; }
+      if (st.readOnly) { st.thinking = null; thinkChip.style.display = "none"; return; }
       let t = null;
-      try { t = await host.rpc("session/thinking", { sessionId: sid }); } catch { t = null; }
+      if (sid) { try { t = await host.rpc("session/thinking", { sessionId: sid }); } catch { t = null; } }
+      else {
+        // A new chat exists only after its first message: offer the current model's levels now and
+        // apply the choice when the chat is created.
+        try {
+          const m = (await host.rpc("model/info", {})).model;
+          const th = m && m.thinking;
+          if (th && th.levels && th.levels.length) {
+            const chosen = st.pendingThinking && th.levels.includes(st.pendingThinking) ? st.pendingThinking : null;
+            t = { level: chosen || th.default, levels: th.levels, default: th.default, chosen };
+          }
+        } catch { t = null; }
+      }
       if (sid !== st.sessionId) return;
       st.thinking = t;
       if (!t || !t.levels.length) { thinkChip.style.display = "none"; return; }
@@ -709,6 +727,10 @@
       thinkChip.title = `Thinking level: ${t.level}${t.chosen && t.levels.includes(t.chosen) ? "" : " (the model's default)"}. Click to change.`;
     }
     async function setThinking(level) {
+      if (!st.sessionId) {
+        if (level && st.thinking && !st.thinking.levels.includes(level)) { localNotice(`Unknown thinking level "${level}": this model offers ${st.thinking.levels.join(", ")}`, "error"); return; }
+        st.pendingThinking = level || null; await refreshThinking(); return;
+      }
       try { st.thinking = await host.rpc("session/setThinking", { sessionId: st.sessionId, level }); await refreshThinking(); }
       catch (e) { localNotice(String(e.message || e), "error"); }
     }
@@ -920,7 +942,6 @@
           return;
         }
         case "/think": {
-          if (!need()) return;
           await refreshThinking();
           if (!args.trim()) { thinkingPicker(); return; }
           await setThinking(args.trim().toLowerCase() === "default" ? null : args.trim());
@@ -983,7 +1004,9 @@
         if (!st.sessionId) {
           if (!host.createSession) { localNotice("Pick a session first.", "warn"); input.value = text; return; }
           const id = await host.createSession();
+          const pending = st.pendingThinking; // chosen before the chat existed
           await open(id);
+          if (pending) await host.rpc("session/setThinking", { sessionId: id, level: pending }).then(() => refreshThinking()).catch(() => {});
         }
         const steering = st.busy;
         if (!steering) setStatus(Object.assign({}, st.status || {}, { busy: true, line: "sending…" }));
