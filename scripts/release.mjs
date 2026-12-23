@@ -100,6 +100,7 @@ if (git("tag", "--list", `v${next}`)) fail(`tag v${next} exists already`);
 if (!dry) {
   if (git("branch", "--show-current") !== "main") fail("release from main");
   if (git("status", "--porcelain")) fail("the working tree has uncommitted changes");
+  try { git("var", "GIT_COMMITTER_IDENT"); } catch { fail("git has no user name/email here (git config user.name / user.email)"); }
 }
 
 const last = git("tag", "--list", "v*", "--sort=-v:refname").split("\n").filter(Boolean)[0];
