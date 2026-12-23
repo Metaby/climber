@@ -28,6 +28,7 @@
     { name: "/think", arg: "<level>", desc: "Thinking level for this chat (the levels come from the model's config on the workstation)." },
     { name: "/auto", desc: "Auto approval: edits apply directly, the side model checks commands." },
     { name: "/scope", arg: "<project|computer>", desc: "Where the agent may work: this project (default) or the whole computer (asks first)." },
+    { name: "/allowall", desc: "Allow all: nothing asks in this chat, not even commands outside the project or git push (asks first)." },
     { name: "/manual", desc: "Manual approval: every edit and command asks you first." },
   ];
 
@@ -217,13 +218,22 @@
       host.onMeta && host.onMeta(m);
     }
 
+    const MODES = {
+      manual: { label: "manual", desc: "every edit and command asks you first." },
+      auto: { label: "auto", desc: "edits apply directly; the side model checks commands; anything unclear, outside the project, installs and git commit/push still ask." },
+      all: { label: "allow all", desc: "nothing asks: every edit and command runs, also outside the project, installs and git commit/push. Only changes to Climber's own settings and failed hooks still ask." },
+    };
+    function currentMode() { const v = st.meta ? st.meta.approvalMode : st.pending.mode; return v === "auto" || v === "all" ? v : "manual"; }
+
     /** Approval mode and scope chips: the chat's settings, or for a new chat the ones it will start with. */
     function renderChips() {
       const m = st.meta;
-      const auto = m ? m.approvalMode === "auto" : st.pending.mode === "auto";
+      const am = currentMode();
       const computer = m ? !!m.hostAccess : !!st.pending.scope;
-      mode.textContent = auto ? "auto" : "manual";
-      mode.classList.toggle("auto", auto);
+      mode.textContent = am === "all" ? "allow all" : am;
+      mode.classList.toggle("auto", am === "auto");
+      mode.classList.toggle("all", am === "all");
+      mode.title = "Approval mode: " + MODES[am].desc + " Click to change.";
       hostChip.textContent = computer ? "💻 computer" : "📁 project";
       hostChip.classList.toggle("host", computer);
       hostChip.title = computer
@@ -307,10 +317,10 @@
         const row = h("div", "c-row " + it.status);
         const glyph = { running: "●", waiting: "?", ok: "✓", error: "✗", denied: "⊘" }[it.status] || "•";
         const hd = h("div", "h"); hd.append(h("span", "glyph", glyph), h("span", "ttl", it.title), h("span", "sum", it.summary || (it.status === "running" ? "running…" : it.status === "waiting" ? "waiting for approval" : "")));
-        if (it.approvedBy === "auto" || it.approvedBy === "side-model") {
-          // Subtle mark: approved without asking (auto mode) or after the side model checked the command.
-          const by = h("span", "c-by " + it.approvedBy, it.approvedBy === "auto" ? "auto-approved" : "approved by side model");
-          by.title = it.approvedBy === "auto" ? "Approved automatically (auto mode)" : "Approved by the side model (auto mode)";
+        if (it.approvedBy === "auto" || it.approvedBy === "side-model" || it.approvedBy === "all") {
+          // Subtle mark: approved without asking (auto mode, allow all) or after the side model checked the command.
+          const by = h("span", "c-by " + it.approvedBy, it.approvedBy === "auto" ? "auto-approved" : it.approvedBy === "all" ? "allowed (allow all)" : "approved by side model");
+          by.title = it.approvedBy === "auto" ? "Approved automatically (auto mode)" : it.approvedBy === "all" ? "Ran without asking: this chat is in allow all mode" : "Approved by the side model (auto mode)";
           hd.appendChild(by);
         }
         if (it.undo && !it.undone && it.status === "ok" && !st.readOnly) {
@@ -923,8 +933,13 @@
           return;
         }
         case "/compact": if (!need()) return; localNotice("Compacting…"); await host.rpc("session/compact", { sessionId: sid }).catch((e) => localNotice(String(e.message || e), "error")); return;
+        case "/allowall": {
+          if (currentMode() === "all") { localNotice("Allow all is already on."); return; }
+          confirmAll(() => localNotice("Allow all: nothing asks in this chat (except Climber's own settings and failed hooks)."));
+          return;
+        }
         case "/auto": {
-          if ((st.meta && st.meta.approvalMode === "auto") || (!st.meta && st.pending.mode === "auto")) { localNotice("Auto approval is already on."); return; }
+          if (currentMode() === "auto") { localNotice("Auto approval is already on."); return; }
           confirmAuto(() => localNotice("Auto approval on: edits apply directly, commands are checked by the side model (unclear, git commit/push → you decide)."));
           return;
         }
@@ -1105,6 +1120,37 @@
         "Edits are applied without asking. Commands are checked by the side model and only run on its clear approval; anything unclear, outside the project, installing packages or changing git history (commit, push, …) still asks you.",
         "Turn on auto", async () => { await applyMode("auto"); onDone && onDone(); });
     }
+    function confirmAll(onDone) {
+      confirmBox(st.sessionId ? "Allow everything in this chat?" : "Start this chat with allow all?",
+        "Nothing asks you any more: every edit and every command runs right away, also outside the project, package installs, git commit and push, and closing programs. Only changes to Climber's own settings and failed hooks still ask. Your scope (project or computer) still applies. Only this chat is affected.",
+        "Allow all", async () => { await applyMode("all"); onDone && onDone(); });
+    }
+    /** Approval mode picker: manual (instant), auto and allow all (each confirmed). */
+    function modePicker() {
+      const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet c-cmds");
+      sh.appendChild(h("h3", null, "Approval mode"));
+      const list = h("div", "list");
+      const shut = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
+      const onKey = (e) => { if (e.key === "Escape") shut(); };
+      const cur = currentMode();
+      for (const k of ["manual", "auto", "all"]) {
+        const row = h("button", "row" + (k === cur ? " active" : "") + (k === "all" ? " danger" : ""));
+        row.append(h("span", "name", MODES[k].label), h("span", "desc", MODES[k].desc[0].toUpperCase() + MODES[k].desc.slice(1) + (k === cur ? " (current)" : "")));
+        row.onclick = () => {
+          shut();
+          if (k === cur) return;
+          if (k === "manual") applyMode("manual").then(() => localNotice("Manual approval: every edit and command asks you first.")).catch((e) => localNotice(String(e.message || e), "error"));
+          else if (k === "auto") confirmAuto(() => localNotice("Auto approval on."));
+          else confirmAll(() => localNotice("Allow all: nothing asks in this chat (except Climber's own settings and failed hooks)."));
+        };
+        list.appendChild(row);
+      }
+      const btns = h("div", "btns"); const close = h("button", "c-btn", "Close"); close.onclick = shut; btns.appendChild(close);
+      sh.append(list, btns); ov.appendChild(sh);
+      ov.onclick = (e) => { if (e.target === ov) shut(); };
+      document.addEventListener("keydown", onKey);
+      document.body.appendChild(ov);
+    }
     /** Scope project/computer: a deliberate yes to widen it, instant back to the project. */
     async function applyScope(computer) {
       if (st.sessionId) await host.rpc("session/setHostAccess", { sessionId: st.sessionId, on: computer });
@@ -1126,9 +1172,7 @@
     hostChip.onclick = () => toggleScope();
     mode.onclick = async () => {
       if (st.readOnly) return;
-      const auto = st.meta ? st.meta.approvalMode === "auto" : st.pending.mode === "auto";
-      if (auto) { await applyMode("manual"); return; }
-      confirmAuto();
+      modePicker();
     };
 
     function confirmBox(titleText, text, okText, onOk) {

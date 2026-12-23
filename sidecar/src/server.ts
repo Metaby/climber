@@ -318,7 +318,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         if (!root) throw new Error("workspaceRoot is required");
         requireOpenForRemote(client, root);
         const s = store.create(root, String(p.workspaceId ?? root));
-        if (p.approvalMode === "auto") s.approvalMode = "auto";
+        if (p.approvalMode === "auto" || p.approvalMode === "all") s.approvalMode = p.approvalMode;
         if (client.subs !== "all") client.subs.add(s.id);
         registerWithRelay(s);
         emit(s.id, { type: "meta", session: meta(s) });
@@ -364,7 +364,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
       }
       case "session/setMode": {
         const s = requireSession(p.sessionId);
-        s.approvalMode = p.mode === "auto" ? "auto" : "manual";
+        s.approvalMode = p.mode === "auto" || p.mode === "all" ? p.mode : "manual";
         store.saveNow(s);
         emit(s.id, { type: "meta", session: meta(s) });
         return { session: meta(s) };

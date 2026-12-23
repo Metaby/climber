@@ -123,6 +123,8 @@ export interface ApprovalInfo {
   detail?: string;
   /** Reasons this must be approved by a human even in auto mode. */
   forceManual?: string[];
+  /** Reasons a human decides even in "allow all" mode (Climber's own settings, a failed or invalid beforeCommand hook). */
+  always?: string[];
 }
 
 export interface ToolOutput {
@@ -387,7 +389,7 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
       return {
         approval: {
           kind: "edit", title: `${verb} ${ws.rel(full)}`, summary: `${verb.toLowerCase()} ${ws.rel(full)} (+${st.added} −${st.removed})`,
-          path: ws.rel(full), diff, newContent: content, oldContent: old ?? "", hunks, forceManual: ownSettings(full),
+          path: ws.rel(full), diff, newContent: content, oldContent: old ?? "", hunks, forceManual: ownSettings(full), always: ownSettings(full),
         },
         execute: async (_signal, _out, opts) => {
           ws.checkFresh(full);
@@ -416,7 +418,7 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
       return {
         approval: {
           kind: "edit", title: `Edit ${ws.rel(full)}`, summary: `edit ${ws.rel(full)} (+${st.added} −${st.removed})`,
-          path: ws.rel(full), diff, newContent: updated, oldContent: current, hunks, forceManual: ownSettings(full),
+          path: ws.rel(full), diff, newContent: updated, oldContent: current, hunks, forceManual: ownSettings(full), always: ownSettings(full),
         },
         execute: async (_signal, _out, opts) => {
           ws.checkFresh(full);
@@ -439,7 +441,8 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
       if (killed) forceManual.push(`ends every process named "${killed}", including ones you started yourself (other windows of that program close too)`);
       const gitCtx = gitApprovalContext(command, ws.root);
       return {
-        approval: { kind: "shell", title: "Run command", summary: command.length > 120 ? command.slice(0, 117) + "…" : command, command, forceManual, ...(gitCtx ? { detail: gitCtx.detail } : {}) },
+        approval: { kind: "shell", title: "Run command", summary: command.length > 120 ? command.slice(0, 117) + "…" : command, command, forceManual, ...(gitCtx ? { detail: gitCtx.detail } : {}),
+          ...(/\.climber\b/i.test(command) ? { always: ["may change Climber's own settings or data (~/.climber)"] } : {}) },
         execute: async (signal, onOutput) => {
           // The approval covered these staged files / this push target: refuse if they changed meanwhile.
           if (gitCtx && gitApprovalContext(command, ws.root)?.state !== gitCtx.state) {

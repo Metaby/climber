@@ -68,7 +68,7 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `session/prompt` | `sessionId, text, wait?` | starts a turn (`wait`: resolves with the final text) |
 | `session/cancel` | `sessionId` | stops the turn and its subagents |
 | `session/status` | `sessionId` | |
-| `session/setMode` | `sessionId, mode: "manual" \| "auto"` | clients confirm before `auto` |
+| `session/setMode` | `sessionId, mode: "manual" \| "auto" \| "all"` | clients confirm before `auto` and `all` |
 | `session/setHostAccess` | `sessionId, on` | clients confirm before turning it on |
 | `session/thinking` | `sessionId` | `{level, levels, default, chosen}` for the current model |
 | `session/setThinking` | `sessionId, level` | a level the model offers, or `null`/`"default"` |

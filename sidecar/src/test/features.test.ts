@@ -529,6 +529,24 @@ test("thinking level per chat: offered levels only, sent with every model call, 
   assert.deepEqual(sent, ["low", undefined], "the chosen level, then none (the relay applies the default)");
 });
 
+test("allow all: nothing asks, except Climber's own settings and failed hooks", async () => {
+  const llm = new FnLlm((_m, n) => (n === 0 ? { calls: [
+      { name: "run_shell", args: { command: "git push origin main" } },
+      { name: "run_shell", args: { command: "ls .." } },             // outside the project
+      { name: "write_file", args: { path: "a.txt", content: "x" } },
+      { name: "run_shell", args: { command: "echo x >> ~/.climber/config.json" } },
+    ] } : { content: "done" }));
+  const t = setup(llm, { answer: () => ({ approved: false }) });
+  const id = await t.newSession();
+  await t.sidecar.handle(t.client, { method: "session/setMode", params: { sessionId: id, mode: "all" } });
+  await t.prompt(id, "go");
+  const asked = t.events.filter((e) => e.type === "approval").map((e: any) => e.approval.command ?? e.approval.path);
+  assert.deepEqual(asked, ["echo x >> ~/.climber/config.json"], "only the change to Climber's own settings asked");
+  const r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
+  assert.equal(r.session.approvalMode, "all");
+  assert.deepEqual(r.items.filter((i: any) => i.kind === "tool").map((i: any) => i.approvedBy ?? i.status), ["all", "all", "all", "denied"]);
+});
+
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {
   const t = setup(new FnLlm(() => ({ content: "hi" })));
   const second = mkdtempSync(join(tmpdir(), "climber-fws4-"));

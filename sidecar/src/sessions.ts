@@ -4,7 +4,7 @@ import type { ChatMessage } from "./llm.js";
 import { placeholderTitle } from "./titles.js";
 import type { DiffLine } from "./diff.js";
 
-export type ApprovalMode = "manual" | "auto";
+export type ApprovalMode = "manual" | "auto" | "all";
 
 export type TranscriptItem =
   /** `rewind`: the chat can go back to before this message. */
@@ -23,7 +23,7 @@ export type TranscriptItem =
       /** Subagent attribution (nested display). */
       subagent?: { id: string; task: string };
       /** Who approved it, when it needed approval: auto mode, the side model, or the user. */
-      approvedBy?: "auto" | "side-model" | "user";
+      approvedBy?: "auto" | "side-model" | "user" | "all";
       /** Snapshot id of an applied write (Undo), and whether it was undone. */
       undo?: string;
       undone?: boolean;

@@ -29,6 +29,8 @@ button { font: inherit; color: inherit; }
 .c-title { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .c-chip { flex: none; font-size: 11px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--border); color: var(--muted); background: var(--panel2); cursor: pointer; }
 .c-chip.auto { color: var(--warn); border-color: var(--warn); }
+.c-chip.all { color: #2a1010; background: var(--danger); border-color: var(--danger); font-weight: 600; }
+.c-cmds .row.danger .name { color: var(--danger); }
 .c-chip.host { color: var(--danger); border-color: var(--danger); }
 .c-chip.think.set { color: var(--accent); border-color: var(--accent); }
 .c-cmds .hint { font-size: 12px; color: var(--faint); padding: 0 16px 4px; }

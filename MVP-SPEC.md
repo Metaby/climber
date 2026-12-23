@@ -54,7 +54,7 @@
 - Side model is also used for **session/chat title generation**.
 - Side model unavailable, timeout, or unclear verdict: **fail closed to manual approval**. Default side-model timeout is **30 seconds, configurable**.
 - Side model runs on a **separate dedicated local inference endpoint on the workstation**, independent of the main model gateway.
-- Default shell mode: **project-only sandbox** (below) with manual/auto approval. **Manual approval is the default**; auto approval and scope "computer" are explicit per-session opt-ins, each confirmed in a dialog (`/auto`, `/scope` or the header chips; also before a new chat's first message).
+- Default shell mode: **project-only sandbox** (below) with manual/auto approval, or **allow all** (nothing asks, except changes to Climber's own settings and a failed or invalid beforeCommand hook; the scope still applies). **Manual approval is the default**; auto approval, allow all and scope "computer" are explicit per-session opt-ins, each confirmed in a dialog (`/auto`, `/scope` or the header chips; also before a new chat's first message).
 - **Scope** (per session, `/scope`, header chip "📁 project" / "💻 computer"; called host access internally): with "computer", file tools may read and write outside the workspace, shell commands get the full environment and unrestricted network; outside paths and installs no longer force manual approval. Subagents inherit it. Shown as a red chip; switching it is audited.
 - Git commands that change history, branches or remotes, or run hooks (commit, push, pull, merge, rebase, checkout, switch, cherry-pick, revert, am, reset, clean, hook settings) **always need a human approval, also in auto mode**; read-only git commands (status, diff, log) follow the normal rules.
 - Sandbox mode: harness operates **within the project but nothing outside** — the project boundary is the **workspace root**; absolute paths outside it are blocked, and **symlinks pointing outside are not followed**.
@@ -203,3 +203,6 @@
 - "Host access" is called **scope** in the clients: a chip that always shows "project" or
   "computer" (`/scope`; `/host` still works). Approval mode and scope can be set in a new chat
   before its first message; they apply when it is created.
+- A third approval mode, **allow all** (`/allowall`, or the mode chip, which now opens a picker):
+  everything runs without asking, also outside paths, installs, git commit/push and killing by
+  name; only Climber's own settings (`~/.climber`, also via commands) and failed hooks still ask.

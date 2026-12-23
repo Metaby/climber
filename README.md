@@ -112,7 +112,8 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
 - File tools are confined to the workspace (symlinks out are refused); shell commands run in the
   workspace with an allowlisted environment and need approval; installs, paths outside the
   workspace and git commands that change history or remotes or discard work always ask, even in
-  auto mode. These checks read the command text: they are a guard, not an OS-level sandbox, and do
+  auto mode. "Allow all" (`/allowall`, per chat, confirmed) is the deliberate exception: nothing
+  asks except changes to Climber's own settings and failed hooks. These checks read the command text: they are a guard, not an OS-level sandbox, and do
   not see what a script or program does once it runs.
 - Scope (`/scope` or the header chip, per chat, confirmed): "project" (default) keeps the agent in
   the project folder; "computer" lifts that boundary for that chat only.
@@ -124,7 +125,7 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
 
 ## Slash commands
 
-`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/hooks` `/audit` `/version` `/id` `/think [level]` `/auto` `/scope [project|computer]` `/manual`
+`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/hooks` `/audit` `/version` `/id` `/think [level]` `/auto` `/allowall` `/manual` `/scope [project|computer]`
 — type `/` for suggestions with explanations, or tap the command hint under the input for the list.
 
 ## Repository

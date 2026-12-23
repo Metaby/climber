@@ -349,11 +349,11 @@ export class Agent {
   /** Before a shell command: a hook may refuse it, or (when it fails itself) make the user decide. */
   private async beforeCommand(s: Session, run: Run, command: string, info: ApprovalInfo, signal: AbortSignal): Promise<string | null> {
     for (const h of hooksFor(this.d.hooks, "beforeCommand", s.workspaceRoot)) {
-      if (h.broken) { info.forceManual = [...(info.forceManual ?? []), `a beforeCommand hook in your config is not valid: ${h.broken}`]; continue; }
+      if (h.broken) { const why = `a beforeCommand hook in your config is not valid: ${h.broken}`; info.forceManual = [...(info.forceManual ?? []), why]; info.always = [...(info.always ?? []), why]; continue; }
       if (h.match && !h.match.test(command)) continue;
       if (h.block !== undefined) { this.audit("hook", `${s.id}: beforeCommand blocked ${command}`); return h.block || "not allowed"; }
       const r = await this.showHook(s, run, "beforeCommand", h, this.hookVars(s, { command }), signal);
-      if (r.failed) info.forceManual = [...(info.forceManual ?? []), `the hook "${hookLabel(h)}" did not finish: ${r.summary}`];
+      if (r.failed) { const why = `the hook "${hookLabel(h)}" did not finish: ${r.summary}`; info.forceManual = [...(info.forceManual ?? []), why]; info.always = [...(info.always ?? []), why]; }
       else if (!r.ok) return clipOutput(r.output, 2000);
     }
     return null;
@@ -881,6 +881,10 @@ export class Agent {
   }
 
   private async approve(s: Session, run: Run, item: ToolItem, info: ApprovalInfo): Promise<{ decision: Decision; hunks?: boolean[] }> {
+    // "Allow all" (the user's explicit choice): everything runs without asking, except what guards the
+    // user's own rules (Climber's settings, a failed beforeCommand hook).
+    if (s.approvalMode === "all" && !info.always?.length) { this.record(s, "approved", "allow-all", info); item.approvedBy = "all"; return { decision: "approved" }; }
+    if (s.approvalMode === "all") info = { ...info, forceManual: info.always };
     if (s.approvalMode === "auto" && !info.forceManual?.length && info.kind !== "status") {
       // Edits apply directly; screenshots only go to the user's own model and are not kept unless stored.
       if (info.kind === "edit" || info.kind === "screenshot") { this.record(s, "approved", "auto-mode", info); item.approvedBy = "auto"; return { decision: "approved" }; }
