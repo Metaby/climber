@@ -476,6 +476,18 @@ test("session list: waiting for approval / question, last model; search finds ti
   await t.sidecar.handle(t.client, { method: "session/cancel", params: { sessionId: a } });
 });
 
+test("a device can archive and restore a chat", async () => {
+  const t = setup(new FnLlm(() => ({ content: "hi" })));
+  await t.sidecar.handle(t.client, { method: "initialize", params: { kind: "vscode", workspaces: [t.ws] } });
+  const id = await t.newSession();
+  const device = t.sidecar.addClient("relay", () => {});
+  await t.sidecar.handle(device, { method: "session/archive", params: { sessionId: id } });
+  assert.equal(((await t.sidecar.handle(device, { method: "session/open", params: { sessionId: id } })) as any).session.archived, true);
+  const r = (await t.sidecar.handle(device, { method: "session/restore", params: { sessionId: id } })) as any;
+  assert.equal(r.session.archived, false);
+  assert.equal(await t.prompt(id, "hello again"), "hi");
+});
+
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {
   const t = setup(new FnLlm(() => ({ content: "hi" })));
   const second = mkdtempSync(join(tmpdir(), "climber-fws4-"));

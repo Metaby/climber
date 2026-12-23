@@ -42,6 +42,7 @@
     onNewSession: openDrawer,
     persist: (s) => localStorage.setItem("climber.session", s.sessionId || ""),
     onCleared: () => refreshList().catch(() => {}),
+    onRestored: () => refreshList().catch(() => {}),
     onModelSwitched: (r) => {
       if (document.hidden && "Notification" in window && Notification.permission === "granted") {
         navigator.serviceWorker?.ready.then((reg) => reg.showNotification(r.ok ? "Climber: model switched" : "Climber: model switch problem", { body: r.ok ? `Now using ${r.model}.` : `${r.model}: the test failed.`, tag: "model-switch" }));
@@ -182,6 +183,11 @@
     await rpc("session/archive", { sessionId: s.id });
     if (ui.sessionId === s.id) ui.open(null);
   }
+  async function restoreChat(s) {
+    await rpc("session/restore", { sessionId: s.id });
+    closeDrawer();
+    await ui.open(s.id);
+  }
   async function deleteChat(s) {
     if (!confirm(`Delete "${s.title}" for good? Its messages are removed from the laptop and the workstation.`)) return;
     await rpc("session/delete", { sessionId: s.id });
@@ -254,7 +260,7 @@
       const sum = document.createElement("summary"); sum.textContent = `Archived (${archived.sessions.length})`;
       det.appendChild(sum);
       for (const s of archived.sessions.slice(0, 40)) det.appendChild(item(s.title, `${s.workspaceRoot.split(/[\\/]/).pop()} · ${when(s.updatedAtMs)}`, "", () => { closeDrawer(); ui.open(s.id).catch((e) => ui.notice(String(e.message || e), "error")); },
-        [["Delete", "danger", () => deleteChat(s)]]));
+        [["Restore", "", () => restoreChat(s)], ["Delete", "danger", () => deleteChat(s)]]));
       list.appendChild(det);
     }
     const waiting = sessions.filter((s) => s.waiting);

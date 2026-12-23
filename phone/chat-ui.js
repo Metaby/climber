@@ -460,11 +460,12 @@
       st.workspaceOpen = r.workspaceOpen !== false;
       st.panel = r.panel || [];
       setMeta(r.session);
-      if (r.session && r.session.archived) setReadOnly(true, "Archived session — restore it from VS Code to continue");
+      if (r.session && r.session.archived) setReadOnly(true, "Archived chat: restore it to continue");
       for (const ap of r.approvals || []) st.approvals.set(ap.toolItemId, ap);
       setStatus(r.status);
       if (!r.items.length) empty();
       for (const it of r.items) renderItem(it);
+      if (r.session && r.session.archived) archivedNote();
       refreshThinkingTitles();
       scroll(true);
       host.persist && host.persist({ sessionId });
@@ -501,7 +502,11 @@
         case "meta":
           if (ev.session && ev.session.deleted) { open(null); localNotice("This chat was deleted.", "warn"); host.onMeta && host.onMeta(null); break; }
           setMeta(ev.session);
-          if (ev.session && ev.session.archived && !st.readOnly) setReadOnly(true, "Archived session — restore it from VS Code to continue");
+          if (ev.session && ev.session.archived && !st.readOnly) { setReadOnly(true, "Archived chat: restore it to continue"); archivedNote(); }
+          else if (ev.session && !ev.session.archived && st.readOnly && log.querySelector(".c-archived")) {
+            // Restored (here or elsewhere): writable again.
+            setReadOnly(false); log.querySelectorAll(".c-archived").forEach((n) => n.remove());
+          }
           break;
         case "panel": setPanel(ev.entries); break;
         case "turn-end": refreshThinkingTitles(); host.onTurnEnd && host.onTurnEnd(ev, st.meta); break;
@@ -613,6 +618,20 @@
           }
         }
       } catch (e) { setBusy(false); body.textContent = String(e.message || e); }
+    }
+
+    /** "This chat is archived" with a Restore button (VS Code and device). */
+    function archivedNote() {
+      if (log.querySelector(".c-archived")) return;
+      const n = localNotice("This chat is archived. ");
+      n.classList.add("c-archived");
+      const b = h("button", "c-btn", "Restore");
+      b.onclick = async () => {
+        b.disabled = true;
+        try { await host.rpc("session/restore", { sessionId: st.sessionId }); await open(st.sessionId); host.onRestored && host.onRestored(st.sessionId); }
+        catch (e) { b.disabled = false; localNotice(String(e.message || e), "error"); }
+      };
+      n.appendChild(b);
     }
 
     function setReadOnly(on, why) {

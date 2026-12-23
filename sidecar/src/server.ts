@@ -424,7 +424,6 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         return { ok: true };
       }
       case "session/restore": {
-        vscodeOnly(client, "archived sessions are restored");
         const s = requireSession(p.sessionId);
         s.archived = false; store.saveNow(s);
         emit(s.id, { type: "meta", session: meta(s) });

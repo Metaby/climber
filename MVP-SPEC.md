@@ -147,7 +147,7 @@
 - **Approvals:** expiry runs from request creation (server timestamp); git approvals hash commit message + staged files, push bound to remote + branch; pending diffs are invalidated if the user edits the file.
 - **Webview:** strict CSP (nonce), allowlist message bridge, no raw HTML.
 - **Titles:** uncurated mountain + weather generation; duplicates allowed.
-- **Device:** all slash commands supported, `/memory` editable; archived sessions listed separately, viewable, restorable from VS Code.
+- **Device:** all slash commands supported, `/memory` editable; archived sessions listed separately, viewable and restorable (also from the device).
 - **Retries:** exponential backoff capped at 30 s, indefinite while VS Code is open.
 - **Audit:** indefinite retention, viewable on VS Code and device.
 - **Pairing:** QR token valid 5 minutes, single-use.
@@ -194,3 +194,5 @@
   Tapping a notification opens exactly that chat. The VS Code list groups chats by day, shows each
   chat's model and has a search over titles and messages (archive included). Context usage is
   shown live while the model generates.
+- Archived chats can be restored from the device too (archive list, or the note in the opened
+  chat); before, only VS Code could restore them.
