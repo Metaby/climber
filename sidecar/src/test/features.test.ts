@@ -437,6 +437,24 @@ test("steering then Stop: the unsent message reaches the model with the next pro
   assert.match(out, /before they stopped you:[\s\S]*use tabs, not spaces[\s\S]*go on/);
 });
 
+test("context usage is updated while the model is still generating", async () => {
+  const llm: Llm = {
+    info: { baseUrl: "fake", id: "fake", contextSize: 100_000, vision: false },
+    async stream(_m: ChatMessage[], _t: unknown, h: StreamHandlers) {
+      h.onProgress?.(5000, 50);
+      await new Promise((r) => setTimeout(r, 150)); // let the status flush
+      return { content: "done", reasoning: "", finishReason: "stop", promptTokens: 900, completionTokens: 5001, tokPerSec: 50, toolCalls: [] };
+    },
+  } as any;
+  const t = setup(llm);
+  const id = await t.newSession();
+  await t.prompt(id, "x".repeat(7000));
+  const used = t.events.filter((e) => e.type === "status" && (e as any).status.busy).map((e: any) => e.status.ctx?.used ?? 0);
+  const estimate = used.find((u) => u > 0) ?? 0;
+  assert.ok(estimate >= 2000, `estimate of the prompt (7000 characters + system prompt) before any output (${used})`);
+  assert.ok(used.includes(estimate + 5000), `estimate + generated tokens while generating (${used})`);
+});
+
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {
   const t = setup(new FnLlm(() => ({ content: "hi" })));
   const second = mkdtempSync(join(tmpdir(), "climber-fws4-"));

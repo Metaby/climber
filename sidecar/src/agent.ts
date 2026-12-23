@@ -479,6 +479,9 @@ export class Agent {
     s: Session, run: Run, llm: () => Llm, rediscover: () => Promise<void>,
     messages: ChatMessage[], tools: ReturnType<typeof toolSpecs>, signal: AbortSignal,
   ): Promise<StreamResult> {
+    // Context while the call runs: the last exact count, or an estimate of what is sent, if larger.
+    const promptEstimate = Math.max(s.contextTokens, approxTokens(messages, tools));
+    this.setStatus(s, run, { ctx: this.ctx(promptEstimate) });
     for (let attempt = 0; ; attempt++) {
       type TextItem = Extract<TranscriptItem, { kind: "thinking" | "assistant" }>;
       const live: { thinking: TextItem | null; answer: TextItem | null } = { thinking: null, answer: null };
@@ -514,6 +517,7 @@ export class Agent {
           onToolCallStart: (name) => { preparing = name; run.status.phase = "tool"; run.status.line = `preparing ${name}…`; schedule(); },
           onProgress: (n, rate) => {
             run.status.tokPerSec = rate;
+            run.status.ctx = this.ctx(promptEstimate + n); // live: estimated prompt + generated so far
             // A long tool call (e.g. writing a big file) shows that it is still moving.
             if (run.status.phase === "tool" && preparing) run.status.line = `preparing ${preparing}… ${n.toLocaleString("en-US")} tokens`;
             schedule();
@@ -1067,6 +1071,17 @@ export class Agent {
       }
     } catch { /* placeholder title stays (spec: fail silently) */ }
   }
+}
+
+/** Rough token count of a request (about 3.5 characters per token; images about 1000 each). */
+function approxTokens(messages: ChatMessage[], tools: unknown): number {
+  let chars = JSON.stringify(tools ?? []).length, images = 0;
+  for (const m of messages) {
+    if (typeof m.content === "string") chars += m.content.length;
+    else if (Array.isArray(m.content)) for (const p of m.content) { if (p.type === "text") chars += p.text.length; else images++; }
+    if (m.role === "assistant" && m.tool_calls) chars += JSON.stringify(m.tool_calls).length;
+  }
+  return Math.round(chars / 3.5) + images * 1000;
 }
 
 function toolTitle(name: string, a: Record<string, any>): string {
