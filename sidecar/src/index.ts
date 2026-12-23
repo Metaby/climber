@@ -75,7 +75,7 @@ export async function main(): Promise<void> {
   void access.getLlm();
 
   // Relay dial-out (LAN first, public URL with the relay key as fallback): the
-  // phone reaches this sidecar through it, and relay services are called over it.
+  // device reaches this sidecar through it, and relay services are called over it.
   if (cfg.relay && relay) {
     const keyFile = join(DATA_DIR, "relay.key");
     const id = process.env.CLIMBER_SIDECAR_ID || `${hostname()}-${userInfo().username}`.toLowerCase();

@@ -1,4 +1,4 @@
-/* Climber chat UI — shared by the VS Code chat tab and the phone PWA. Blue-gray palette. */
+/* Climber chat UI — shared by the VS Code chat tab and the device PWA. Blue-gray palette. */
 :root {
   --bg: #1f262e; --panel: #27303a; --panel2: #303b47; --raise: #36424f; --border: #3d4a58;
   --text: #d9e1ea; --muted: #8b9bad; --faint: #64748a; --accent: #7fb3d5; --accent-ink: #0f2231;
@@ -85,6 +85,11 @@ button { font: inherit; color: inherit; }
 .c-hidden { display: none; }
 .c-undo { flex: none; margin-left: 6px; font-size: 11.5px; padding: 1px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel2); color: var(--muted); cursor: pointer; }
 .c-undo:hover { color: var(--text); } .c-undo:disabled { opacity: .5; }
+.c-subedits { margin-top: 8px; border-top: 1px solid var(--border); padding-top: 6px; }
+.c-subedits .lbl { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 4px; }
+.c-subedits .e { display: flex; align-items: center; gap: 6px; padding: 2px 0; font-size: 12.5px; }
+.c-subedits .e .s { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.c-subedits .e.undone .s { text-decoration: line-through; }
 .c-question { align-self: stretch; border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; background: #263646; }
 .c-question .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); margin-bottom: 4px; }
 .c-question .q > :first-child { margin-top: 0; } .c-question .q > :last-child { margin-bottom: 0; }

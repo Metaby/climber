@@ -553,3 +553,49 @@ test("screenshots: auto mode needs no approval; asking for an image file's windo
   assert.match(row.image, /^data:image\/png;base64,/);
   assert.ok(!t.events.some((e) => e.type === "approval"), "no approval for a workspace image");
 });
+
+test("background subagents cut off by a restart: the row says so and the agent is told", async () => {
+  const llm = new FnLlm((m) => (/Background subagent interrupted/.test(lastUser(m)) ? { content: "will restart it" } : { content: "ok" }));
+  const t = setup(llm);
+  const id = await t.newSession();
+  const s = t.sidecar.store.get(id)!;
+  // As left behind by a sidecar that stopped while a background subagent ran.
+  s.items.push({ id: "t-spawn", kind: "tool", at: Date.now(), name: "spawn_subagent", title: "Subagent", status: "ok", summary: "running in the background" });
+  s.backgroundTasks = [{ itemId: "t-spawn", task: "count the files", startedAt: Date.now() }];
+  t.sidecar.store.saveNow(s); t.sidecar.store.flush();
+  const again = createSidecar({ dataDir: t.dataDir, version: "0.3.0", build: "test", getLlm: async () => llm, watcherIntervalMs: null, resumeDelayMs: 0 });
+  const s2 = again.store.get(id)!;
+  assert.equal(s2.backgroundTasks, undefined);
+  assert.match((s2.items.find((i) => i.id === "t-spawn") as any).summary, /interrupted/);
+  assert.match(String(s2.wakes?.[0]), /count the files/);
+  const evs: any[] = [];
+  const c = again.addClient("test", (_sid, ev) => evs.push(ev));
+  await again.handle(c, { method: "session/open", params: { sessionId: id } });
+  await again.handle(c, { method: "initialize", params: { kind: "vscode", workspaces: [t.ws] } });
+  for (let i = 0; i < 100 && !evs.some((e) => e.type === "turn-end"); i++) await wait(10);
+  assert.equal(evs.find((e) => e.type === "turn-end")?.text, "will restart it");
+});
+
+test("undo a subagent's edit from the parent's row; the main agent is told", async () => {
+  const llm = new FnLlm((m) => {
+    if (isSub(m)) {
+      if (!lastTool(m)) return { calls: [{ name: "write_file", args: { path: "notes.md", content: "by the subagent\n" } }] };
+      return { content: "wrote notes.md" };
+    }
+    if (/undid a subagent's change/.test(lastUser(m))) return { content: "noted the undo" };
+    if (!m.some((x) => x.role === "tool")) return { calls: [{ name: "spawn_subagent", args: { task: "write notes" } }] };
+    return { content: "done" };
+  });
+  const t = setup(llm);
+  const id = await t.newSession();
+  await t.prompt(id, "delegate it");
+  assert.equal(readFileSync(join(t.ws, "notes.md"), "utf8"), "by the subagent\n");
+  const row = t.sidecar.store.get(id)!.items.find((i) => i.kind === "tool" && i.name === "spawn_subagent") as any;
+  assert.equal(row.subEdits?.length, 1);
+  const e = row.subEdits[0];
+  const phone = t.sidecar.addClient("relay", () => {});
+  await t.sidecar.handle(phone, { method: "edit/undo", params: { sessionId: e.sessionId, itemId: e.itemId } });
+  assert.equal(existsSync(join(t.ws, "notes.md")), false, "the created file is removed again");
+  assert.equal((t.sidecar.store.get(id)!.items.find((i) => i.id === row.id) as any).subEdits[0].undone, true);
+  assert.equal(await t.prompt(id, "anything else?"), "noted the undo");
+});

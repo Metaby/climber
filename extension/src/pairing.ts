@@ -4,8 +4,8 @@ import { newNonce } from "./webview.js";
 import type { SidecarClient } from "./client.js";
 
 /**
- * Phone pairing (spec): VS Code shows a QR code with a one-time token (5 min,
- * single use) and the relay address; scanning it on the phone pairs the
+ * Device pairing (spec): VS Code shows a QR code with a one-time token (5 min,
+ * single use) and the relay address; scanning it on the device pairs the
  * device. Devices are listed here and can be revoked immediately.
  */
 export class PairingPanel {
@@ -14,7 +14,7 @@ export class PairingPanel {
 
   static show(client: SidecarClient): void {
     if (PairingPanel.current) { PairingPanel.current.panel.reveal(); void PairingPanel.current.refresh(true); return; }
-    const panel = vscode.window.createWebviewPanel("climber.pairing", "Pair Phone", vscode.ViewColumn.Active, { enableScripts: true });
+    const panel = vscode.window.createWebviewPanel("climber.pairing", "Pair Device", vscode.ViewColumn.Active, { enableScripts: true });
     PairingPanel.current = new PairingPanel(panel, client);
   }
 
@@ -36,7 +36,7 @@ export class PairingPanel {
   private async refresh(newCode: boolean): Promise<void> {
     let error = "";
     try {
-      if (newCode || !this.code || this.code.expiresAtMs < Date.now()) this.code = await this.client.call("pairing/issue", { name: "phone" });
+      if (newCode || !this.code || this.code.expiresAtMs < Date.now()) this.code = await this.client.call("pairing/issue", { name: "device" });
     } catch (e) { error = (e as Error).message; this.code = null; }
     const devices = await this.client.call<{ devices: any[] }>("devices/list", {}).then((r) => r.devices, () => []);
     this.panel.webview.html = this.html(error, devices);
@@ -61,8 +61,8 @@ export class PairingPanel {
  table { border-collapse: collapse; margin-top: 8px; } td { padding: 4px 12px 4px 0; border-bottom: 1px solid #3d4a58; }
  tr.rev td { color: #64748a; }
 </style></head><body>
-<h2>Pair a phone</h2>
-<p>Scan this code with the phone's camera. It opens Climber, which pairs the phone after the workstation login. The code works once and expires after 5 minutes.</p>
+<h2>Pair a device</h2>
+<p>Scan this code with the device's camera (phone or tablet), or open the link in a browser. It opens Climber, which pairs the device after the workstation login. The code works once and expires after 5 minutes.</p>
 ${error ? `<p class="err">${esc(error)}</p>` : `<div class="qr">${qr}</div><div><code>${esc(this.code!.url)}</code></div><div class="exp" id="exp"></div>`}
 <p><button class="primary" id="new">New code</button></p>
 <h2 style="margin-top:28px">Paired devices</h2>

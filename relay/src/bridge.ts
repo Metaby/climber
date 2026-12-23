@@ -1,13 +1,13 @@
 import type { WebSocket } from "ws";
 
 /**
- * Relay bridge between phones and laptop sidecars.
+ * Relay bridge between devices and laptop sidecars.
  * - Sidecars dial out (trusted channel). Several may be connected; requests are
  *   routed to the sidecar that owns the session, list requests are fanned out
  *   and merged, everything else goes to the first sidecar that accepts it.
- * - Session events are broadcast to every phone (each shows the session it has open).
+ * - Session events are broadcast to every device (each shows the session it has open).
  * - Sidecars also call relay services over the same socket (`api`).
- * - Phones are bound to a paired device; revoking the device closes them at once.
+ * - Devices are bound to a paired device; revoking the device closes them at once.
  */
 interface SidecarConn { ws: WebSocket; id: string; host: string; protocol?: number; }
 interface PhoneConn { ws: WebSocket; deviceId: string; }
@@ -34,7 +34,7 @@ export class Bridge {
 
   get sidecarOnline(): boolean { return [...this.sidecars.keys()].some((ws) => ws.readyState === 1); }
 
-  /** Lowest protocol among connected sidecars (phones warn when the laptop is older than they are). */
+  /** Lowest protocol among connected sidecars (devices warn when the laptop is older than they are). */
   get sidecarProtocol(): number | null {
     const ps = [...this.sidecars.entries()].filter(([ws]) => ws.readyState === 1).map(([, c]) => c.protocol ?? 2);
     return ps.length ? Math.min(...ps) : null;
@@ -82,7 +82,7 @@ export class Bridge {
     for (const p of this.phones.values()) if (p.ws.readyState === 1) p.ws.send(text);
   }
 
-  /** Handle a message from a phone: forward to the right sidecar(s). */
+  /** Handle a message from a device: forward to the right sidecar(s). */
   onPhoneMessage(phoneId: string, raw: string): void {
     let msg: { type?: string; requestId?: string; method?: string; params?: Record<string, any> };
     try { msg = JSON.parse(raw); } catch { return; }

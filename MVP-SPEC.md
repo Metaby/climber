@@ -9,41 +9,41 @@
 
 ## Ownership model
 - The **VS Code instance in a project is the owner** of the workspace, the session, and the lifecycle — like a Claude Code VS Code extension.
-- The **phone is a pure endpoint**: it sends prompts, answers questions, reviews diffs, approves/denies, and views content. It owns nothing.
+- The **device is a pure endpoint**: it sends prompts, answers questions, reviews diffs, approves/denies, and views content. It owns nothing.
 - The workstation relay is transport and storage, not ownership.
 
 ## Architecture
 - Build a **new Climber runtime from scratch** (agent loop included).
-- **Climber's own protocol** for **VS Code ↔ sidecar** (NDJSON RPC over a local socket; the sidecar is shared/long-lived, not stdio), documented and versioned in `docs/PROTOCOL.md`. Not ACP: it carries per-change approvals, the status panel, watchers, model switching and the phone link, which ACP has no words for. An ACP adapter may be added later (contributions welcome).
-- **Custom secure transport** for **phone ↔ relay ↔ sidecar**; the relay forwards phone requests to the sidecar as calls of the same protocol.
+- **Climber's own protocol** for **VS Code ↔ sidecar** (NDJSON RPC over a local socket; the sidecar is shared/long-lived, not stdio), documented and versioned in `docs/PROTOCOL.md`. Not ACP: it carries per-change approvals, the status panel, watchers, model switching and the device link, which ACP has no words for. An ACP adapter may be added later (contributions welcome).
+- **Custom secure transport** for **device ↔ relay ↔ sidecar**; the relay forwards device requests to the sidecar as calls of the same protocol.
 - The sidecar runs **on the laptop** and **dials out** — **LAN-first** (direct to the workstation), falling back automatically to a **public endpoint** (e.g. a small VPS with a TLS reverse proxy) when the workstation network is unreachable. The workstation reaches that endpoint through an outbound tunnel; the store stays on the workstation. No inbound ports at home.
 - VS Code extension manages a **shared local sidecar**: connect to an existing sidecar or launch a new independent process if none exists.
-- Multiple chats are **logical sessions** on the sidecar. The sidecar serves **all open VS Code windows/workspaces simultaneously**; the phone can switch between them.
+- Multiple chats are **logical sessions** on the sidecar. The sidecar serves **all open VS Code windows/workspaces simultaneously**; the device can switch between them.
 - Workstation model gateway provides **local inference only** through engine adapters; no cloud providers.
-- Phone remote access goes through the **workstation gateway as an authenticated relay**; VPN is not required.
-- Phone client is an **installable PWA** (add-to-homescreen web app, no app-store install).
+- Device remote access goes through the **workstation gateway as an authenticated relay**; VPN is not required.
+- Device client is an **installable PWA** (add-to-homescreen web app, no app-store install).
 
 ## Sessions and lifecycle
-- Support existing and new sessions from the phone — only within workspaces that have an open VS Code instance.
-- Support clarification/questionnaire flows in VS Code and on the phone.
-- Phone disconnect: the agent **keeps running** (the VS Code instance owns the session).
+- Support existing and new sessions from the device — only within workspaces that have an open VS Code instance.
+- Support clarification/questionnaire flows in VS Code and on the device.
+- Device disconnect: the agent **keeps running** (the VS Code instance owns the session).
 - VS Code close/restart: running tasks **pause** (not killed); history persists and sessions resume on reopen. The sidecar **exits after pausing** when the last VS Code window closes. With several windows, closing one pauses only the tasks of its folders (also when a folder is removed from a window); the others go on.
-- **Opt-in `runWithoutVsCode`** (laptop config, off by default): the sidecar keeps running after the last window closes, tasks are not paused, interrupted tasks resume when the sidecar starts, and the phone may use every folder a VS Code window has opened before (plus configured `workspaces`). Changes are then reviewed and approved on the phone. Without it, the rules above apply unchanged.
-- **Phone cannot resume a paused task** — only reopening VS Code resumes it.
+- **Opt-in `runWithoutVsCode`** (laptop config, off by default): the sidecar keeps running after the last window closes, tasks are not paused, interrupted tasks resume when the sidecar starts, and the device may use every folder a VS Code window has opened before (plus configured `workspaces`). Changes are then reviewed and approved on the device. Without it, the rules above apply unchanged.
+- **Device cannot resume a paused task** — only reopening VS Code resumes it.
 - Sidecar crash: tasks **auto-resume from the last checkpoint** using the journal (see below); partial side effects are detected from the journal, not silently lost.
 - Workstation down (relay or model gateway unreachable): the sidecar **pauses tasks and retries**; it resumes from checkpoints when the workstation returns.
 - Stale sidecar (older version found): the extension **pauses tasks, restarts the sidecar, and resumes from checkpoints**. If the restart fails twice, it stops auto-retrying and prompts the user.
-- History: the **laptop holds the working copy** (where the agent runs, as other coding agents do) and **mirrors every session to the workstation relay**, which also holds the shared store (memory, audit, a copy of the journal). The phone reads the mirror while the laptop is offline; a laptop restores mirrored sessions of its own folders when its copy is missing. Chats keep working while the workstation is unreachable.
+- History: the **laptop holds the working copy** (where the agent runs, as other coding agents do) and **mirrors every session to the workstation relay**, which also holds the shared store (memory, audit, a copy of the journal). The device reads the mirror while the laptop is offline; a laptop restores mirrored sessions of its own folders when its copy is missing. Chats keep working while the workstation is unreachable.
 - The `/clear` command **archives** the old session (history retained on the relay) and starts a new fresh session.
 
 ## Permissions and security
-- Phone or VS Code can approve agent actions/permissions.
-- Agent-proposed edits/diffs can be reviewed and approved/denied from VS Code or phone.
-- **Approvals are content-bound, single-use, and expire after 5 minutes** — an approval applies only to the exact command/diff hash it was issued for. If phone and VS Code both respond, the **first decision wins**; later responses are rejected.
+- Device or VS Code can approve agent actions/permissions.
+- Agent-proposed edits/diffs can be reviewed and approved/denied from VS Code or device.
+- **Approvals are content-bound, single-use, and expire after 5 minutes** — an approval applies only to the exact command/diff hash it was issued for. If device and VS Code both respond, the **first decision wins**; later responses are rejected.
 - If no human responds by the 5-minute expiry, the task **pauses and the user is notified**.
-- First-time phone access requires **pairing approval in VS Code once per device**, via a **QR code** shown in VS Code containing a one-time pairing token and the relay address.
+- First-time device access requires **pairing approval in VS Code once per device**, via a **QR code** shown in VS Code containing a one-time pairing token and the relay address.
 - Pairing is **revocable from VS Code**; revocation takes effect immediately. No pairing expiry.
-- Phone has **no terminal, shell, or unrestricted OS access**.
+- Device has **no terminal, shell, or unrestricted OS access**.
 - The VS Code ↔ sidecar local socket has **no authentication** (explicit decision: two local processes on the user's own machine). The named pipe keeps Windows' default permissions: other local accounts can read but not write, so they cannot send requests (a stricter ACL needs a native helper; not done).
 - **Audit log on the relay**: approvals/denials, shell commands, diffs applied, pairing/revocation, screenshot captures. **Hidden by default** — shown only when explicitly opened.
 
@@ -67,12 +67,12 @@
 - Capability negotiation is per model. If the selected model has **no vision capability, screenshot capture is blocked** and the agent/user are notified.
 - Agent screenshot capture needs **no approval only for project windows**: the VS Code window of the session's workspace, a program whose executable lies inside the workspace, and a browser whose active tab shows a localhost page (read from the address bar). Capture of anything else requires approval in manual mode, bound to that exact window; in auto mode screenshots need no approval (they go only to the user's own model and are ephemeral unless stored). Asking to capture a window named like an image file of the workspace attaches that file instead.
 - Switching to a model without vision keeps earlier screenshots in a running chat; such a chat may fail with that model (accepted).
-- Screenshots are **ephemeral by default** — sent to the model only, not stored, not visible on the phone. Storing a screenshot (and making it visible on the phone via the relay) is an explicit per-capture opt-in.
+- Screenshots are **ephemeral by default** — sent to the model only, not stored, not visible on the device. Storing a screenshot (and making it visible on the device via the relay) is an explicit per-capture opt-in.
 - Later audio support retains the no-approval audio input rule; agent-initiated microphone/audio capture requires approval.
 
 ## File conflicts
 - Claude Code-style: a write is **rejected if the file changed on disk since the agent last read it**. The agent re-reads and retries against fresh content. Only pause/ask the user if the retry is ambiguous or keeps failing.
-- Every approved write keeps a **snapshot** of the file's previous content (laptop, per session, 7 days). **Undo** on an applied change (VS Code and phone) restores it, or removes a file the agent created; refused while the agent works or when the file changed since. The agent is told with the next message.
+- Every approved write keeps a **snapshot** of the file's previous content (laptop, per session, 7 days). **Undo** on an applied change (VS Code and device) restores it, or removes a file the agent created; refused while the agent works or when the file changed since. The agent is told with the next message.
 
 ## Project context
 - The agent auto-loads **`BELAY.md`** (uppercase) at the workspace root plus **`.climber/` context files**. Workspace files override user-level ones (`~/.climber/BELAY.md`).
@@ -96,7 +96,7 @@
 - The number of parallel subagents is a **gateway per-model setting**; whether the main agent pauses while subagents run is configured on the workstation per model (`subagentMode`): **"wait" (default)** returns each report as the tool result; "continue" runs subagents in the background and delivers each report later as a notification turn. Stop and closing VS Code also stop background subagents.
 
 ## Model selection
-- The workstation provides whatever model(s) it is currently serving; Climber lists **exactly those** and no others. With a single provided model it is always the default; with two or more, VS Code/phone may select among them.
+- The workstation provides whatever model(s) it is currently serving; Climber lists **exactly those** and no others. With a single provided model it is always the default; with two or more, VS Code/device may select among them.
 - Clients cannot choose arbitrary providers/models.
 - A later `/model` slash command will call a generic **gateway endpoint hook** to actively switch the served model. This is specified independently of any specific dashboard.
 - The gateway carries **per-model configuration**, including context size, compaction threshold (%), and parallel-subagent count.
@@ -104,14 +104,14 @@
 ## Context management
 - When a session approaches the model's context limit, the agent **auto-compacts**: older history is summarized, recent turns kept, summary stored on the relay; the user is notified.
 - Compaction threshold and context size come from the gateway per-model configuration.
-- **Context usage is shown per session in VS Code and on the phone.**
+- **Context usage is shown per session in VS Code and on the device.**
 
 ## Git
 - The agent may **commit, branch, and push** — all on approval.
 
 ## UI
 - VS Code chat lives in an **editor-area chat tab** (no terminal UI). Diffs open **side-by-side in the editor diff viewer** with per-hunk Accept/Reject; proposed content is not editable in the diff. Shell approvals appear in the chat tab.
-- Phone PWA shows **summaries by default** (chat, diffs, approvals); tapping expands to the **full mirror**. It loads fresh files when online and opens from a cached copy when the relay is unreachable.
+- Device PWA shows **summaries by default** (chat, diffs, approvals); tapping expands to the **full mirror**. It loads fresh files when online and opens from a cached copy when the relay is unreachable.
 - **Web Push** notifications for approvals/questions, plus a VS Code notification.
 - **Questions:** the agent asks with `ask_user` (optional answer choices shown as buttons; free text always possible). The turn ends with the question (nothing blocks, survives restarts); the user's next message answers it. Push and VS Code notifications go out as for approvals. Subagents cannot ask.
 - A command list (tap the hint under the input) shows every slash command with a short explanation.
@@ -124,7 +124,7 @@
 - The agent may set **timers and watchers** (files, processes, and network conditions). Results wake the session as a new turn.
 - The agent creates timers/watchers freely, but they only **notify** — every action they trigger still needs normal approval.
 - Timers/watchers **survive pause, crash, and workstation outages**; events queue and are delivered on resume.
-- Each session has a **status panel** (VS Code chat tab + phone summary) separate from the chat transcript, persisted per session. The agent writes progress, phase, and heartbeat there — throttled, and only when it makes sense (meaningful progress/phase change) or when the user requests it, not on a regular schedule by default. For long orchestrated tasks, the user may request a periodic interval (e.g. a clean status update every 15 minutes); the agent may propose one and the user confirms.
+- Each session has a **status panel** (VS Code chat tab + device summary) separate from the chat transcript, persisted per session. The agent writes progress, phase, and heartbeat there — throttled, and only when it makes sense (meaningful progress/phase change) or when the user requests it, not on a regular schedule by default. For long orchestrated tasks, the user may request a periodic interval (e.g. a clean status update every 15 minutes); the agent may propose one and the user confirms.
 
 ## Planning decisions (G1–G40)
 
@@ -147,17 +147,17 @@
 - **Approvals:** expiry runs from request creation (server timestamp); git approvals hash commit message + staged files, push bound to remote + branch; pending diffs are invalidated if the user edits the file.
 - **Webview:** strict CSP (nonce), allowlist message bridge, no raw HTML.
 - **Titles:** uncurated mountain + weather generation; duplicates allowed.
-- **Phone:** all slash commands supported, `/memory` editable; archived sessions listed separately, viewable, restorable from VS Code.
+- **Device:** all slash commands supported, `/memory` editable; archived sessions listed separately, viewable, restorable from VS Code.
 - **Retries:** exponential backoff capped at 30 s, indefinite while VS Code is open.
-- **Audit:** indefinite retention, viewable on VS Code and phone.
+- **Audit:** indefinite retention, viewable on VS Code and device.
 - **Pairing:** QR token valid 5 minutes, single-use.
 - **Versioning:** sidecar bundled with the extension; relay/PWA accept the previous version for one release; relay upgraded first.
-- **Testing:** mock gateway + recorded fixtures, live smoke tests when the workstation is free. PWA acceptance via desktop browser only (no second physical phone).
+- **Testing:** mock gateway + recorded fixtures, live smoke tests when the workstation is free. PWA acceptance via desktop browser only (no second physical device).
 
 ## Acceptance criteria
 - VS Code provides editor-area agentic chat without a terminal UI.
 - Shared sidecar supports multiple logical sessions and multiple workspaces; it exits after pausing when the last window closes, with no orphaned processes.
-- Phone (installable PWA) can pair via QR, start/resume sessions in open workspaces, and use prompts, questions, diffs, approvals and stop — without shell access. Phone cannot resume a paused task (unless `runWithoutVsCode` is on). A separate "pause" is not offered: Stop keeps the whole conversation, and the next message continues.
+- Device (installable PWA) can pair via QR, start/resume sessions in open workspaces, and use prompts, questions, diffs, approvals and stop — without shell access. Device cannot resume a paused task (unless `runWithoutVsCode` is on). A separate "pause" is not offered: Stop keeps the whole conversation, and the next message continues.
 - Manual and auto shell approval work; side-model failure, timeout (default 30 s, configurable), or unclear verdict falls back to manual approval.
 - Approvals are content-bound, single-use, 5-minute expiry, first decision wins on concurrent responses; expiry pauses the task and notifies.
 - Project-only sandbox mode restricts harness access to the workspace root (symlinks outside blocked); OS-level isolation is optional. Sandbox network: installations need manual approval, web search allowed.
@@ -183,4 +183,4 @@
 - Screenshot free-capture rules made checkable (workspace app, localhost tab); browser-tab
   capture beyond localhost and OS-level sandboxing after the MVP.
 - Relay key only in a header (`?key=` accepted for one more release); stop instead of pause on the
-  phone; default pipe permissions; vision-less models after screenshots accepted as is.
+  device; default pipe permissions; vision-less models after screenshots accepted as is.

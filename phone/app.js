@@ -1,4 +1,4 @@
-// Climber phone PWA: a pure endpoint (spec). Talks to the workstation relay
+// Climber device PWA: a pure endpoint (spec). Talks to the workstation relay
 // over /phone-ws with its paired-device secret; the relay forwards requests to
 // the laptop sidecar and broadcasts session events. When the laptop is offline,
 // sessions can still be read from the workstation history.
@@ -27,7 +27,7 @@
   }
 
   const relayGet = (path) => fetch(relayHttp + path, { headers: { "x-climber-device": secret() } }).then((r) => {
-    if (r.status === 401) { unpaired("This phone is no longer paired."); throw new Error("not paired"); }
+    if (r.status === 401) { unpaired("This device is no longer paired."); throw new Error("not paired"); }
     if (!r.ok) throw new Error(`relay ${r.status}`);
     return r.json();
   });
@@ -86,12 +86,13 @@
   // ---- connection
   function setOnline() {
     ui.setConnection(relayOk && sidecarOnline, !relayOk ? "relay offline" : sidecarOnline ? "laptop online" : "laptop offline");
-    $("foot").textContent = !relayOk ? "relay: offline, reconnecting…" : sidecarOnline ? (laptopOlder ? "laptop: online, but an older Climber — update the VS Code extension for all features" : "laptop: online") : "laptop: offline — showing the workstation history (read-only)";
+    $("foot").textContent = !relayOk ? "relay: offline, reconnecting…" : sidecarOnline ? (noEditor ? "laptop: online, but no VS Code window is connected" : laptopOlder ? "laptop: online, but an older Climber — update the VS Code extension for all features" : "laptop: online") : "laptop: offline — showing the workstation history (read-only)";
   }
 
   // Wire protocol (keep in sync with sidecar/src/protocol.ts).
   const PROTOCOL = 3;
   let laptopOlder = false;
+  let noEditor = false;
 
   function outdated() {
     $("foot").textContent = "";
@@ -110,7 +111,7 @@
       relayOk = false; sidecarOnline = false; setOnline();
       for (const [, p] of pending) { clearTimeout(p.timer); p.reject(new Error("connection lost")); }
       pending.clear();
-      if (e.code === 4401) { unpaired("This phone is not paired (or was unpaired in VS Code)."); return; }
+      if (e.code === 4401) { unpaired("This device is not paired (or was unpaired in VS Code)."); return; }
       if (e.code === 4426) { outdated(); return; }
       setTimeout(connect, 2500);
     });
@@ -199,9 +200,18 @@
       commit();
       return;
     }
-    const [{ sessions }, { workspaces }, archived] = await Promise.all([
+    const [{ sessions }, wsInfo, archived] = await Promise.all([
       rpc("session/list", {}), rpc("workspaces/list", {}), rpc("session/list", { archivedOnly: true }).catch(() => ({ sessions: [] })),
     ]).catch(() => [{ sessions: [] }, { workspaces: [] }, { sessions: [] }]);
+    const workspaces = wsInfo.workspaces || [];
+    // Laptop online but no VS Code window connected: nothing can start or continue; say why.
+    noEditor = wsInfo.editors === 0 && !wsInfo.runWithoutVsCode;
+    setOnline();
+    if (noEditor) {
+      const note = document.createElement("div"); note.className = "ws warn";
+      note.textContent = "No VS Code window is connected on the laptop. Open VS Code there (or run \u201cDeveloper: Reload Window\u201d) to start or continue chats; until then chats are read-only.";
+      list.appendChild(note);
+    }
     const groups = new Map();
     for (const w of workspaces) groups.set(w.toLowerCase(), { root: w, open: true, items: [] });
     for (const s of sessions) {

@@ -1,10 +1,10 @@
-// Relay (workstation): phone PWA + phone/sidecar bridge + store + MCP gateway.
+// Relay (workstation): device PWA + phone/sidecar bridge + store + MCP gateway.
 //
 // Trust model
 // - Sidecars: /dial-ws from the LAN, or with the relay key (?key=) when they
 //   come through the public endpoint. Everything a sidecar needs from the relay
 //   goes over that socket (`api` messages). POST /api offers the same on the LAN.
-// - Phones: must be paired (QR from VS Code -> one-time token -> device secret).
+// - Devices: must be paired (QR from VS Code -> one-time token -> device secret).
 //   /phone-ws?device=<secret>; history and push endpoints need the secret too.
 //   Revoking a device closes its sockets immediately.
 // - Static PWA files, /vapid and /pair/redeem are public (the token is the secret).
@@ -28,7 +28,7 @@ export interface RelayDeps {
   pairing: PairingManager;
   gateway: Gateway;
   mcp: McpRegistry;
-  /** Public base URL the phone opens (pairing links); from the config. */
+  /** Public base URL the device opens (pairing links); from the config. */
   publicUrl?: string;
   /** Treat this address as LAN too (tests). */
   trustLoopback?: boolean;
@@ -121,7 +121,7 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
         return r;
       }
       case "pair/issue": {
-        const t = deps.pairing.issue(String(p.name ?? "phone"));
+        const t = deps.pairing.issue(String(p.name ?? "device"));
         store.audit("pairing-issued", `token for ${t.deviceId}, valid 5 min`);
         return { token: t.token, url: publicUrl ? `${publicUrl.replace(/\/$/, "")}/#pair=${t.token}` : null, expiresAtMs: t.createdAtMs + 5 * 60_000 };
       }
@@ -138,7 +138,7 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
   };
 
   // Web Push for approvals and questions (spec: push for approvals/questions); once answered
-  // (anywhere: phone, VS Code, auto mode, expiry), a silent push closes the notification.
+  // (anywhere: device, VS Code, auto mode, expiry), a silent push closes the notification.
   const pushed = new Set<string>();
   const remember = (tag: string) => { pushed.add(tag); if (pushed.size > 500) pushed.delete(pushed.values().next().value as string); };
   const dismiss = (tag: string) => { if (pushed.delete(tag)) void pushAll({ dismiss: tag }, { ttl: 600, silent: true }); };
@@ -146,7 +146,7 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
     if (ev?.type === "approval") {
       const a = ev.approval ?? {};
       remember(String(a.id ?? ""));
-      // An approval expires after 5 minutes: a phone that was offline longer gets nothing stale.
+      // An approval expires after 5 minutes: a device that was offline longer gets nothing stale.
       void pushAll({ title: "Climber: approval needed", body: String(a.summary ?? a.title ?? ""), tag: String(a.id ?? ""), sessionId }, { ttl: 300 });
     } else if (ev?.type === "approval-done") {
       dismiss(String(ev.id ?? ""));
@@ -174,7 +174,7 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
       const url = new URL(req.url ?? "/", "http://relay");
       const path = url.pathname;
 
-      // Phone PWA (static).
+      // Device PWA (static).
       if (req.method === "GET" && (path === "/" || (/^\/[\w.-]+$/.test(path) && types[extname(path)]))) {
         const dir = normalize(join(process.cwd(), "phone"));
         const file = normalize(join(dir, path === "/" ? "index.html" : path.slice(1)));
@@ -202,7 +202,7 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
         const body = await readBody(req, 10_000);
         const t = deps.pairing.redeem(String(body.token ?? ""));
         if (!t) { store.audit("pairing-failed", "invalid or expired token"); return json(res, 401, { error: "this pairing code is invalid or expired; create a new one in VS Code" }); }
-        const name = String(body.name ?? "phone").slice(0, 60);
+        const name = String(body.name ?? "device").slice(0, 60);
         const d = store.addDevice(name);
         store.audit("pairing-redeemed", `${d.id} (${name})`);
         return json(res, 200, { deviceId: d.id, secret: d.secret });

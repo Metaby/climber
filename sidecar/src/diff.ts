@@ -1,5 +1,5 @@
 /**
- * Minimal unified line diff for approval previews (VS Code + phone render the
+ * Minimal unified line diff for approval previews (VS Code + device render the
  * lines; VS Code can additionally open its own side-by-side diff editor).
  */
 export interface DiffLine { t: " " | "+" | "-" | "@"; s: string; }

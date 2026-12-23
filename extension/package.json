@@ -1,7 +1,7 @@
 {
   "name": "climber-vscode",
   "displayName": "Climber",
-  "description": "Local-first coding agent on your own models, with approvals from VS Code or your phone.",
+  "description": "Local-first coding agent on your own models, with approvals from VS Code or your other devices.",
   "version": "0.3.0",
   "publisher": "climber",
   "license": "MIT",
@@ -83,7 +83,7 @@
       },
       {
         "command": "climber.pairPhone",
-        "title": "Climber: Pair Phone"
+        "title": "Climber: Pair Device"
       },
       {
         "command": "climber.showAudit",

@@ -173,7 +173,10 @@ test("phone (relay) cannot prompt in a workspace that is not open in VS Code", a
   const id = await newSession(t);
   const phone = t.sidecar.addClient("relay", () => {});
   t.sidecar.removeClient(t.client);
-  await assert.rejects(t.sidecar.handle(phone, { method: "session/prompt", params: { sessionId: id, text: "hi" } }), /not open in VS Code/);
+  // No window left at all: the message says so and what to do.
+  await assert.rejects(t.sidecar.handle(phone, { method: "session/prompt", params: { sessionId: id, text: "hi" } }), /no VS Code window is connected.*Reload Window/);
+  const ws = (await t.sidecar.handle(phone, { method: "workspaces/list", params: {} })) as any;
+  assert.equal(ws.editors, 0);
 });
 
 test("approvals: first decision wins, stale hash and late answers are rejected", async () => {

@@ -24,7 +24,7 @@ export type ClientKind = "vscode" | "relay" | "mcp" | "test";
 export interface Client {
   id: string;
   kind: ClientKind;
-  /** Session ids this client follows, or "all" (relay: phones see every session). */
+  /** Session ids this client follows, or "all" (relay: devices see every session). */
   subs: Set<string> | "all";
   workspaces: Set<string>;
   sendEvent: (sessionId: string, ev: SessionEvent) => void;
@@ -54,11 +54,11 @@ export interface SidecarOptions {
   onIdle?: () => void;
   /**
    * Keep working with no VS Code window open (config "runWithoutVsCode", off by default):
-   * the sidecar stays up, turns keep running, and the phone may use every workspace a
+   * the sidecar stays up, turns keep running, and the device may use every workspace a
    * VS Code window has opened before, plus `workspaces`.
    */
   runWithoutEditor?: boolean;
-  /** Extra workspace folders the phone may use when running without VS Code. */
+  /** Extra workspace folders the device may use when running without VS Code. */
   workspaces?: string[];
   idleGraceMs?: number;
   /** Delay before resuming interrupted turns after a VS Code window connects. */
@@ -132,14 +132,14 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   const emit = (sessionId: string, ev: SessionEvent) => {
     for (const c of clients) {
       // Session list changes (new, renamed, archived, deleted) go to every client, so each
-      // window's session list and the phone's drawer update whoever made the change.
+      // window's session list and the device's drawer update whoever made the change.
       if (c.subs === "all" || c.subs.has(sessionId) || ev.type === "meta") {
         try { c.sendEvent(sessionId, ev); } catch { /* client gone */ }
       }
     }
   };
 
-  // Tell every window when the model changes, whoever switched it (Climber, the phone, the
+  // Tell every window when the model changes, whoever switched it (Climber, the device, the
   // workstation's own panel); a periodic check notices switches made outside Climber.
   let modelKey = "";
   const getLlm = async (fresh?: boolean) => {
@@ -187,6 +187,8 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
     maxParallelSubagents: opts.maxParallelSubagents, retryBaseMs: opts.retryBaseMs,
   });
 
+  agent.recoverBackground();
+
   const registerWithRelay = (s: Session) => {
     if (relay) void relay.registerSession({ id: s.id, workspaceId: s.workspaceId, title: s.title, workspaceRoot: s.workspaceRoot }).catch(() => {});
   };
@@ -198,11 +200,14 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   };
   const requireRelay = () => { if (!relay) throw new Error("the workstation relay is not configured"); return relay; };
 
-  /** Phone rules (spec): only sessions in workspaces with an open VS Code window (or any known one with runWithoutVsCode). */
+  /** Device rules (spec): only sessions in workspaces with an open VS Code window (or any known one with runWithoutVsCode). */
+  const editorCount = () => [...clients].filter((c) => c.kind === "vscode").length;
   const requireOpenForRemote = (client: Client, root: string) => {
-    if (client.kind === "relay" && !isOpen(root)) {
-      throw new Error(opts.runWithoutEditor ? "this workspace folder is not available on the laptop" : "this workspace is not open in VS Code on the laptop");
-    }
+    if (client.kind !== "relay" || isOpen(root)) return;
+    if (opts.runWithoutEditor) throw new Error("this workspace folder is not available on the laptop");
+    // Say what to do: no window at all (closed, or disconnected and in need of a reload) vs. another folder.
+    if (!editorCount()) throw new Error("no VS Code window is connected to Climber on the laptop. Open VS Code there, or run \"Developer: Reload Window\" in it, to continue");
+    throw new Error(`the folder "${root.split(/[\\/]/).pop()}" is not open in VS Code on the laptop. Open it there (or reload its window) to continue`);
   };
   const vscodeOnly = (client: Client, what: string) => { if (client.kind === "relay") throw new Error(`${what} from VS Code`); };
 
@@ -249,7 +254,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         return { version: opts.version, build: opts.build, protocol: PROTOCOL, model, relayProblem: opts.relayProblem?.() ?? null };
       }
       case "sidecar/shutdown": vscodeOnly(client, "the sidecar is restarted"); setTimeout(() => shutdown(), 50); return { ok: true };
-      case "workspaces/list": return { workspaces: openWorkspaces().filter((w) => w !== "*") };
+      case "workspaces/list": return { workspaces: openWorkspaces().filter((w) => w !== "*"), editors: editorCount(), runWithoutVsCode: Boolean(opts.runWithoutEditor) };
       case "model/info": {
         const llm = await getLlm(true).catch(() => null);
         const side = await opts.sideModel?.().catch(() => null);
@@ -335,7 +340,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         s.hostAccess = p.on === true ? true : undefined;
         store.saveNow(s);
         emit(s.id, { type: "meta", session: meta(s) });
-        if (relay) void relay.audit(s.hostAccess ? "host-access-on" : "host-access-off", `${s.id} (by ${client.kind === "relay" ? "phone" : client.kind})`).catch(() => {});
+        if (relay) void relay.audit(s.hostAccess ? "host-access-on" : "host-access-off", `${s.id} (by ${client.kind === "relay" ? "device" : client.kind})`).catch(() => {});
         return { session: meta(s) };
       }
       case "session/setStatusInterval": {
@@ -383,7 +388,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         const s = requireSession(p.sessionId);
         agent.cancel(s.id);
         watchers.cancelSession(s.id);
-        for (const child of store.all().filter((x) => x.parentId === s.id)) store.remove(child.id);
+        for (const child of store.all().filter((x) => x.parentId === s.id)) { store.remove(child.id); snapshots.removeSession(child.id); }
         emit(s.id, { type: "meta", session: { ...meta(s), deleted: true } as any });
         store.remove(s.id);
         snapshots.removeSession(s.id);
@@ -424,7 +429,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
       case "watcher/cancel": return { ok: watchers.cancel(String(p.id)) };
 
       case "approval/respond": {
-        const by = client.kind === "relay" ? "phone" : client.kind;
+        const by = client.kind === "relay" ? "device" : client.kind;
         return approvals.respond(String(p.id ?? req.id), Boolean(p.approved), p.contentHash, by, Array.isArray(p.hunks) ? p.hunks : undefined);
       }
 
@@ -435,7 +440,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
       case "audit/list": return requireRelay().call("audit/list", { limit: p.limit ?? 300 });
       case "pairing/issue": {
         vscodeOnly(client, "pairing is started");
-        const r = await requireRelay().call<{ token: string; url: string | null; expiresAtMs: number }>("pair/issue", { name: p.name ?? "phone" });
+        const r = await requireRelay().call<{ token: string; url: string | null; expiresAtMs: number }>("pair/issue", { name: p.name ?? "device" });
         if (!r.url && opts.pairBaseUrl) r.url = `${opts.pairBaseUrl.replace(/\/+$/, "")}/#pair=${r.token}`;
         return r;
       }

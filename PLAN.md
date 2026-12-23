@@ -5,13 +5,13 @@ Q1–Q53 + G1–G46 decisions). No implementation starts until this plan is appr
 
 ## 0. Principles
 
-- VS Code instance owns workspace/session/lifecycle; phone is a pure endpoint.
+- VS Code instance owns workspace/session/lifecycle; device is a pure endpoint.
 - Sidecar on the laptop dials out to the workstation relay; no inbound ports.
-- ACP for VS Code ↔ sidecar; custom secure transport for phone ↔ relay ↔ sidecar.
+- ACP for VS Code ↔ sidecar; custom secure transport for device ↔ relay ↔ sidecar.
 - Manual approval by default; auto approval and host access are per-session opt-ins.
 - Everything recoverable: pause, not kill; journal + checkpoints on the relay.
 - Stack (confirmed, G1/G2): TypeScript/Node for sidecar, extension, relay,
-  and phone PWA — one language, JSON-RPC throughout, VS Code webview for chat.
+  and device PWA — one language, JSON-RPC throughout, VS Code webview for chat.
   One monorepo.
 
 ## 1. Target layout (proposed, G2)
@@ -33,7 +33,7 @@ Climber/
 Goal: buildable skeleton with no user-visible behavior.
 
 - Monorepo scaffold, TypeScript config, lint/typecheck, test runner.
-- `shared/`: protocol types for ACP messages, phone↔relay messages, approval
+- `shared/`: protocol types for ACP messages, device↔relay messages, approval
   objects (content hash, single-use, expiry), session/workspace identifiers.
 - Stub servers: sidecar answers `ping`; extension shows empty chat tab; relay
   accepts a dial-out connection; PWA shows a placeholder.
@@ -82,7 +82,7 @@ Goal: usable chat in VS Code, diffs in the editor.
 
 ## 5. Phase 3 — Relay + gateway integration (agent: 1 week)
 
-Goal: phone can reach the laptop through the workstation, safely.
+Goal: device can reach the laptop through the workstation, safely.
 
 - Outbound dial-out tunnel from sidecar to relay; custom secure transport.
 - Pairing: QR code with one-time token; revoke from VS Code, immediate effect.
@@ -90,19 +90,19 @@ Goal: phone can reach the laptop through the workstation, safely.
 - Gateway contract: list served models; per-model config (context size,
   compaction %, parallel-subagent count, pause behavior); `/model` hook;
   separate side-model endpoint; MCP gateway (web search, knowledge DB).
-- Exit criteria: phone pairs, sees sessions, sends a prompt; revocation
+- Exit criteria: device pairs, sees sessions, sends a prompt; revocation
   disconnects it immediately; history survives a sidecar restart.
 
-## 6. Phase 4 — Phone PWA (agent: 1–2 weeks)
+## 6. Phase 4 — Device PWA (agent: 1–2 weeks)
 
-Goal: full endpoint on the phone.
+Goal: full endpoint on the device.
 
 - Installable PWA; session list with workspace switching.
 - Summaries by default (chat, diffs, approvals, status panel); tap expands to full mirror.
 - Prompts, questions, diff/shell approvals, pause/cancel, context-usage meter.
 - Web Push for approvals/questions; VS Code notification in parallel.
 - Exit criteria: pair by QR, approve a diff and a shell command from the PWA
-  (desktop-browser acceptance, no second physical phone), receive a push for a
+  (desktop-browser acceptance, no second physical device), receive a push for a
   pending approval.
 
 ## 7. Phase 5 — Shell, sandbox, approvals (agent: 1–2 weeks)
@@ -128,7 +128,7 @@ Goal: the security core works end-to-end.
 Goal: screenshots and Git under the decided rules.
 
 - Screenshot capture: free inside the workspace/project, approval elsewhere;
-  ephemeral by default (model only), opt-in storage + phone visibility;
+  ephemeral by default (model only), opt-in storage + device visibility;
   blocked with notice when the model has no vision.
 - File conflicts: Claude-style reject/re-read/retry (core from Phase 1, here
   hardened and tested).
@@ -186,14 +186,14 @@ capture for VS Code + project browser tabs + agent-launched windows; detailed
 sandbox policy; per-session host access by default; structured auto-approval
 verdicts; server-timestamp approval expiry; hashed git approvals; strict
 webview security; uncurated placeholder titles; all slash commands on the
-phone; restorable archives; 30 s-capped backoff; indefinite audit; 5-minute
+device; restorable archives; 30 s-capped backoff; indefinite audit; 5-minute
 QR tokens; bundled sidecar with one-release compatibility; mock-gateway
-testing and desktop-browser PWA acceptance (no second phone; workstation busy
+testing and desktop-browser PWA acceptance (no second device; workstation busy
 running the agent, so live tests are scheduled).
 
 G41–G46 (timers/watchers/status panel): full timers and watchers (files,
 processes, network), agent-created, notify-only, queued across pause/crash/
-outage; per-session status panel in chat tab + phone summary, event-driven by
+outage; per-session status panel in chat tab + device summary, event-driven by
 default with user-requested periodic intervals for long tasks.
 
 The questions themselves, as asked, follow:
@@ -238,7 +238,7 @@ The questions themselves, as asked, follow:
 - G21. Auto approval: what counts as an "unclear" side-model verdict, and how
   compound shell commands are parsed/assessed.
 - G22. Approval expiry: 5 minutes from request or from presentation; what
-  happens to an approval issued while the phone is offline.
+  happens to an approval issued while the device is offline.
 - G23. Git approval granularity: is the commit message part of the approved
   content, and is a push bound to remote + branch?
 - G24. Diff pending approval while the user edits the same file: what happens
@@ -248,14 +248,14 @@ The questions themselves, as asked, follow:
   socket is unauthenticated.
 - G27. Placeholder titles: curated summit list and weather list; uniqueness
   rules when two sessions get the same name.
-- G28. Slash commands on the phone: does the PWA support `/clear`, `/memory`,
+- G28. Slash commands on the device: does the PWA support `/clear`, `/memory`,
   `/compact`?
 - G29. Archived sessions: where they are listed, whether they can be restored.
 - G30. Workstation-down retry: backoff, and when (if ever) the sidecar exits
   instead of retrying forever.
-- G31. Multiple workspaces: what happens to phone-visible sessions when one
+- G31. Multiple workspaces: what happens to device-visible sessions when one
   workspace window closes but others remain open.
-- G32. Audit log: retention period and whether the phone may view it.
+- G32. Audit log: retention period and whether the device may view it.
 - G33. Model switch mid-session: is context preserved, and does switching
   trigger compaction?
 - G34. MCP write-approval binding: what exactly is hashed (tool, arguments,
@@ -269,7 +269,7 @@ The questions themselves, as asked, follow:
   edits protected from pruning?
 - G39. Skills and shell: a skill instructing shell use still goes through
   normal approval (confirm).
-- G40. Acceptance environment: do we have a second physical phone and a spare
+- G40. Acceptance environment: do we have a second physical device and a spare
   workstation slot for end-to-end tests?
 - G41. Timers and watchers — does the agent get them in MVP (files, processes,
   network)?

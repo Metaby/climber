@@ -104,7 +104,7 @@ export { Workspace as FileTools };
 export interface ApprovalInfo {
   kind: "edit" | "shell" | "mcp" | "screenshot" | "status";
   title: string;
-  /** Short line for summaries (phone, notifications). */
+  /** Short line for summaries (device, notifications). */
   summary: string;
   path?: string;
   command?: string;

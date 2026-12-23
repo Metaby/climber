@@ -47,7 +47,7 @@ async function networkFirst(req, key) {
 self.addEventListener("push", (e) => {
   let data = {};
   try { data = e.data ? e.data.json() : {}; } catch { data = { body: e.data ? e.data.text() : "" }; }
-  // Answered elsewhere (VS Code, auto mode, another phone): close that notification.
+  // Answered elsewhere (VS Code, auto mode, another device): close that notification.
   if (data.dismiss) {
     e.waitUntil(self.registration.getNotifications({ tag: String(data.dismiss) }).then((ns) => ns.forEach((n) => n.close())));
     return;

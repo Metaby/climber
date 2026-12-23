@@ -308,13 +308,13 @@ export const CONFIG_TEMPLATE = `// Climber configuration for this computer (JSON
 // Changes apply after "Climber: Restart Sidecar".
 {
   // Option A — a Climber relay: model gateway (switching, per-model settings),
-  // MCP tools, phone access and the shared store. The LAN URL is tried first,
+  // MCP tools, device access and the shared store. The LAN URL is tried first,
   // the public URL (HTTPS) when you are away; the sidecar gets the key it needs
   // for the public URL on its first LAN connection.
   // "relay": { "url": "http://192.168.1.10:8787", "publicUrl": "https://climber.example.com" },
 
   // Option B — OpenAI-compatible endpoints directly (llama.cpp, Ollama, vLLM, LM Studio, ...).
-  // The first one that answers is used. Without a relay there is no phone access and no gateway tools.
+  // The first one that answers is used. Without a relay there is no device access and no gateway tools.
   "models": ["http://localhost:8080/v1", "http://localhost:11434/v1"],
   // "apiKey": "",
 
@@ -330,8 +330,8 @@ export const CONFIG_TEMPLATE = `// Climber configuration for this computer (JSON
   "shell": "auto",
 
   // Keep the sidecar running after the last VS Code window closes. Turns keep going and the
-  // phone can start chats in every folder VS Code has opened before (plus "workspaces").
-  // Changes are then made with no editor open: you review and approve them on the phone.
+  // device can start chats in every folder VS Code has opened before (plus "workspaces").
+  // Changes are then made with no editor open: you review and approve them on the device.
   "runWithoutVsCode": false
   // "workspaces": ["C:/Users/me/Projects/app"]
 }
@@ -487,7 +487,7 @@ export function activate(context: vscode.ExtensionContext): void {
   if (!existsSync(configFilePath())) {
     void vscode.window.showInformationMessage("Climber has no configuration yet: tell it where your models are.", "Open Config").then((p) => { if (p) void openConfig(); });
   }
-  // Connect at startup so this workspace counts as "open" for the phone (spec).
+  // Connect at startup so this workspace counts as "open" for the device (spec).
   updateStatusBar(false, "starting…");
   client.ensure().catch((e) => { log(`sidecar: ${(e as Error).message}`); updateStatusBar(false, (e as Error).message); });
 }

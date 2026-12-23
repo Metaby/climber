@@ -16,7 +16,7 @@ export interface PendingApproval extends ApprovalInfo {
 
 /**
  * Content-bound, single-use approvals (spec: Permissions). The first decision
- * wins (VS Code or phone); later or stale answers are rejected. Expiry is
+ * wins (VS Code or device); later or stale answers are rejected. Expiry is
  * measured from creation (server time).
  */
 export class Approvals {

@@ -2,7 +2,7 @@
 // CLIMBER_RELAY_CONFIG). JSON with comments. Restart the relay after changes.
 {
   "port": 8787,
-  // Public HTTPS address of this relay (pairing links for phones; the laptop's fallback when
+  // Public HTTPS address of this relay (pairing links for devices; the laptop's fallback when
   // it is away from the LAN). Put a reverse proxy with TLS in front. Optional.
   "publicUrl": "https://climber.example.com",
   "dataFile": "relay.db",

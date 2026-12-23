@@ -6,8 +6,8 @@ import { join } from "node:path";
  * Laptop-side configuration: ~/.climber/config.json (JSON with comments), or
  * the file in CLIMBER_CONFIG. Two ways to reach models:
  *  - through a Climber relay ("relay"): the relay is the model gateway, MCP
- *    gateway, phone bridge and store; LAN URL first, public URL as fallback;
- *  - directly ("models"): OpenAI-compatible endpoints, no phone, no gateway tools.
+ *    gateway, device bridge and store; LAN URL first, public URL as fallback;
+ *  - directly ("models"): OpenAI-compatible endpoints, no device, no gateway tools.
  */
 export interface ClimberConfig {
   relay?: { url?: string; publicUrl?: string };
@@ -21,10 +21,10 @@ export interface ClimberConfig {
   shell?: string;
   /**
    * Keep the sidecar running after the last VS Code window closes (default false): turns go on,
-   * and the phone can start chats in every workspace VS Code has opened before (plus "workspaces").
+   * and the device can start chats in every workspace VS Code has opened before (plus "workspaces").
    */
   runWithoutVsCode?: boolean;
-  /** Extra workspace folders for the phone when running without VS Code. */
+  /** Extra workspace folders for the device when running without VS Code. */
   workspaces?: string[];
 }
 

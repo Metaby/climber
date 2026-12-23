@@ -2,7 +2,7 @@
   "id": "/",
   "name": "Climber",
   "short_name": "Climber",
-  "description": "Your local coding agent, from the phone.",
+  "description": "Your local coding agent, on any device.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

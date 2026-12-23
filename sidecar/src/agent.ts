@@ -155,7 +155,7 @@ export class Agent {
       w = new Workspace(s.workspaceRoot);
       w.readHashes = (s.readHashes ??= {});
       const snaps = this.d.snapshots;
-      if (snaps && !s.parentId) w.snapshots = { save: (full, before, after) => snaps.save(s.id, full, before, after) };
+      if (snaps) w.snapshots = { save: (full, before, after) => snaps.save(s.id, full, before, after) };
       this.workspaces.set(s.id, w);
     }
     w.hostAccess = Boolean(s.hostAccess);
@@ -166,7 +166,7 @@ export class Agent {
   undo(sessionId: string, itemId: string): { path: string } {
     const s = this.d.store.get(sessionId);
     if (!s) throw new Error("unknown session");
-    if (this.runs.has(sessionId)) throw new Error("the agent is working; wait for it to finish (or press Stop) before undoing");
+    if (this.runs.has(sessionId) || (s.parentId && this.runs.has(s.parentId))) throw new Error("the agent is working; wait for it to finish (or press Stop) before undoing");
     const item = s.items.find((i) => i.id === itemId);
     if (!item || item.kind !== "tool" || !item.undo) throw new Error("this change cannot be undone");
     if (item.undone) throw new Error("this change was already undone");
@@ -175,10 +175,21 @@ export class Agent {
     const rel = this.ws(s).rel(r.path);
     item.undone = true;
     item.summary = `${item.summary} · undone`;
-    this.updateItem(s, item);
-    this.notice(s, r.deleted ? `Undone: ${rel} was removed again.` : `Undone: ${rel} is back to its content before this change.`);
-    s.pendingNotes = [...(s.pendingNotes ?? []), `[Climber: the user undid your change to ${rel}${r.deleted ? " (the file you created was removed)" : "; the file is back to its content before that change"}. Read it again before editing it.]`];
     this.d.store.saveNow(s);
+    // A subagent's edit: the main agent (and its row) learn about it, the finished subagent does not.
+    const parent = s.parentId ? this.d.store.get(s.parentId) : undefined;
+    const target = parent ?? s;
+    if (parent) {
+      for (const row of parent.items) {
+        if (row.kind !== "tool") continue;
+        const e = row.subEdits?.find((x) => x.sessionId === s.id && x.itemId === itemId);
+        if (e) { e.undone = true; this.updateItem(parent, row); }
+      }
+    } else this.updateItem(s, item);
+    const by = parent ? "a subagent's" : "your";
+    this.notice(target, r.deleted ? `Undone: ${rel} was removed again.` : `Undone: ${rel} is back to its content before this change.`);
+    target.pendingNotes = [...(target.pendingNotes ?? []), `[Climber: the user undid ${by} change to ${rel}${r.deleted ? " (the created file was removed)" : "; the file is back to its content before that change"}. Read it again before editing it.]`];
+    this.d.store.saveNow(target);
     this.audit("undo", `${s.id}: ${rel}`);
     return { path: rel };
   }
@@ -653,7 +664,7 @@ export class Agent {
     const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[], prepare: ExtraTool["prepare"]): ExtraTool =>
       ({ spec: { type: "function", function: { name, description, parameters: { type: "object", properties, required } } }, prepare });
 
-    // Clarifying questions (spec: questionnaire flows in VS Code and on the phone, with push).
+    // Clarifying questions (spec: questionnaire flows in VS Code and on the device, with push).
     if (kind !== "subagent") {
       tools.push(fn("ask_user", "Ask the user a question when you need a decision or clarification you cannot get from the workspace — instead of guessing. Give `options` when there are a few clear choices (shown as buttons; the user can still type something else). Your turn ends after the question; the answer arrives as the next user message. Ask one question at a time.",
         { question: { type: "string", description: "The question, short and self-contained" }, options: { type: "array", items: { type: "string" }, description: "Optional answer choices (2–6, short)" } }, ["question"],
@@ -767,14 +778,14 @@ export class Agent {
       };
     };
     if (kind !== "subagent") {
-      tools.push(fn("attach_image", "Show an image file (PNG, JPEG, GIF, WebP) in the chat, e.g. a screenshot you rendered with a headless browser or a generated chart. The user sees it in VS Code and on the phone; you see it too when the model has vision. Use this instead of opening the file in a window to capture it.",
+      tools.push(fn("attach_image", "Show an image file (PNG, JPEG, GIF, WebP) in the chat, e.g. a screenshot you rendered with a headless browser or a generated chart. The user sees it in VS Code and on their other devices; you see it too when the model has vision. Use this instead of opening the file in a window to capture it.",
         { path: { type: "string", description: "Image file, relative to the workspace" }, caption: { type: "string", description: "Short caption shown with the image" } }, ["path"],
         (a) => ({ execute: async () => attachImage(this.ws(s).resolve(String(a.path ?? "")), typeof a.caption === "string" ? a.caption : "") })));
     }
 
     // Screenshots (vision models only).
     tools.push(fn("screenshot", "Capture a running window and look at it. No approval for project windows: this workspace's VS Code window (the default), a program started from inside the workspace, and a browser showing a localhost page (put the page in the active tab first); in auto mode no approval at all. To show an image FILE (e.g. a PNG you rendered), do not open it in a window: use attach_image. Screenshots are not kept unless store is true.",
-      { window: { type: "string", description: "Part of the window title; omit for this workspace's VS Code window" }, store: { type: "boolean", description: "Keep it in the chat (visible on the phone)" } }, [],
+      { window: { type: "string", description: "Part of the window title; omit for this workspace's VS Code window" }, store: { type: "boolean", description: "Keep it in the chat (visible on the user's other devices)" } }, [],
       async (a) => {
         const want = typeof a.window === "string" ? a.window.toLowerCase() : "";
         // Asking for a window that shows an image file of the workspace ("shot.png"): attach the
@@ -810,6 +821,10 @@ export class Agent {
   /** subagentMode "continue": run after the tool returned, within the parallel limit; report via wake. */
   private async backgroundSubagent(parent: Session, parentRun: Run, task: string, parentItem: ToolItem | undefined, limit: number): Promise<void> {
     if (parentItem) parentItem.subagent = { id: "pending", task }; // claimed: the next spawn gets its own row
+    // Recorded in the session, so a restart can tell the agent which ones were lost.
+    const entry = { itemId: parentItem?.id ?? "", task: task.slice(0, 2000), startedAt: Date.now() };
+    (parent.backgroundTasks ??= []).push(entry);
+    this.d.store.saveNow(parent);
     while ((this.background.get(parent.id) ?? 0) >= limit) await sleep(250);
     this.background.set(parent.id, (this.background.get(parent.id) ?? 0) + 1);
     const ctl = new AbortController();
@@ -828,7 +843,30 @@ export class Agent {
       if (parentItem) { parentItem.status = "error"; parentItem.summary = `failed: ${(e as Error).message}`.slice(0, 160); this.updateItem(parent, parentItem); }
     } finally {
       this.background.set(parent.id, Math.max(0, (this.background.get(parent.id) ?? 1) - 1));
+      parent.backgroundTasks = (parent.backgroundTasks ?? []).filter((x) => x !== entry);
+      if (!parent.backgroundTasks.length) parent.backgroundTasks = undefined;
+      this.d.store.saveNow(parent);
     }
+  }
+
+  /**
+   * After a (re)start: background subagents recorded in a session did not finish. Mark their
+   * rows and tell the main agent with a notification turn, so nothing is lost silently.
+   */
+  recoverBackground(): number {
+    let n = 0;
+    for (const s of this.d.store.all()) {
+      if (s.parentId || !s.backgroundTasks?.length) continue;
+      for (const t of s.backgroundTasks) {
+        const item = s.items.find((i) => i.id === t.itemId);
+        if (item && item.kind === "tool") { item.status = "error"; item.summary = "interrupted: Climber restarted before it finished"; }
+        this.wake(s.id, `Background subagent interrupted — Climber restarted before it finished. Task: ${t.task.split("\n")[0].slice(0, 300)}\nStart it again with spawn_subagent if it is still needed.`);
+        n++;
+      }
+      s.backgroundTasks = undefined;
+      this.d.store.saveNow(s);
+    }
+    return n;
   }
 
   private async runSubagent(parent: Session, parentRun: Run, task: string, signal: AbortSignal, item?: ToolItem): Promise<ToolOutput & { childId?: string }> {
@@ -849,6 +887,13 @@ export class Agent {
     };
     this.redirect.set(child.id, (ev) => {
       if (ev.type === "item" && ev.item.kind === "tool" && ["ok", "error", "denied"].includes(ev.item.status)) {
+        const edited = ev.item;
+        if (edited.undo && parentItem && !parentItem.subEdits?.some((e) => e.itemId === edited.id)) {
+          // The subagent's applied edit, undoable from the parent's row.
+          (parentItem.subEdits ??= []).push({ sessionId: child.id, itemId: edited.id, summary: edited.summary });
+          this.updateItem(parent, parentItem);
+        }
+        if (edited.undone) return;
         append(`${ev.item.status === "ok" ? "✓" : "✗"} ${ev.item.title} — ${ev.item.summary}`);
       } else if (ev.type === "approval") {
         if (parentItem) { parentItem.status = "waiting"; this.updateItem(parent, parentItem); }

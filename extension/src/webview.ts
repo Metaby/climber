@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 /**
- * Chat tab HTML: loads the shared chat UI (same files as the phone PWA) plus a
+ * Chat tab HTML: loads the shared chat UI (same files as the device PWA) plus a
  * small host script. Strict CSP: only our own scripts (nonce), no inline
  * handlers; model output is rendered with textContent only.
  */

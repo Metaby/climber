@@ -1,4 +1,4 @@
-/* Climber chat UI — one renderer for the VS Code chat tab and the phone PWA.
+/* Climber chat UI — one renderer for the VS Code chat tab and the device PWA.
  * Hosts provide a transport (`rpc`) and a few hooks; events from the sidecar
  * are fed in with `ui.event(sessionId, ev)`. All model text is rendered with
  * DOM nodes and textContent (no raw HTML). Exposes window.ClimberChat. */
@@ -132,7 +132,7 @@
   function create(root, host) {
     root.textContent = "";
     const header = h("div", "c-header");
-    // Logo + title form one tap target that opens the sessions (drawer on the phone, sidebar in VS Code).
+    // Logo + title form one tap target that opens the sessions (drawer on the device, sidebar in VS Code).
     const brand = h("button", "c-brand"); brand.title = "Sessions";
     const logo = h("span", "c-logo"); logo.innerHTML = LOGO;
     const title = h("span", "c-title", "Climber");
@@ -206,7 +206,7 @@
       st.status = s;
       st.busy = !!(s && s.busy);
       spin.classList.toggle("on", st.busy);
-      line.textContent = st.busy ? (s.line || "working…") : (st.workspaceOpen === false ? "This workspace is not open in VS Code — open it there to continue." : "");
+      line.textContent = st.busy ? (s.line || "working…") : (st.workspaceOpen === false ? "This folder is not open in VS Code on the laptop — open it there (or reload its window) to continue." : "");
       const parts = [];
       if (s && s.tokPerSec) parts.push(`${Math.round(s.tokPerSec)} tok/s`);
       if (s && s.ctx && s.ctx.size) parts.push(`${fmtK(s.ctx.used)} / ${fmtK(s.ctx.size)} ctx`);
@@ -273,6 +273,26 @@
         if (it.command && it.name === "run_shell") body.appendChild(h("div", "out", "$ " + it.command + (it.detail ? "\n" + it.detail : "")));
         else if (it.diff && it.diff.length && !hunked) body.appendChild(diffView(it.diff));
         else if (it.detail) body.appendChild(h("div", "out", it.detail));
+        if (it.subEdits && it.subEdits.length) {
+          // A subagent's applied edits, each with its own Undo.
+          const box = h("div", "c-subedits");
+          box.appendChild(h("div", "lbl", "Changes by this subagent"));
+          for (const e of it.subEdits) {
+            const row = h("div", "e" + (e.undone ? " undone" : ""));
+            row.appendChild(h("span", "s", e.summary + (e.undone ? " · undone" : "")));
+            if (!e.undone && !st.readOnly) {
+              const u = h("button", "c-undo", "Undo"); u.title = "Put the file back as it was before this change";
+              u.onclick = async (ev) => {
+                ev.stopPropagation(); u.disabled = true;
+                try { await host.rpc("edit/undo", { sessionId: e.sessionId, itemId: e.itemId }); }
+                catch (err) { u.disabled = false; localNotice(String(err.message || err), "warn"); }
+              };
+              row.appendChild(u);
+            }
+            box.appendChild(row);
+          }
+          body.appendChild(box);
+        }
         if (it.image && /^data:image\//.test(it.image)) { const img = h("img", "c-shot"); img.src = it.image; img.alt = it.summary || "screenshot"; body.appendChild(img); }
         if (ap && it.status === "waiting") { body.prepend(approvalCard(ap)); row.classList.add("open"); }
         if (!body.childNodes.length) body.appendChild(h("div", "sum", it.summary || ""));
@@ -541,7 +561,7 @@
       try {
         const st = await host.rpc("model/list", { fresh: true });
         if (!st.switching) { render(st); return; }
-        // A switch started elsewhere (other window, the phone): wait for it, then test.
+        // A switch started elsewhere (other window, the device): wait for it, then test.
         const target = st.engines.find((x) => x.name === st.switching);
         const label = (target && (target.label || target.name)) || st.switching;
         switching(label, Date.now());
@@ -563,7 +583,7 @@
       input.placeholder = on ? (why || "Read-only") : "Message Climber…  (/ for commands)";
     }
 
-    /** Show a saved session without the laptop (phone, from the workstation history). */
+    /** Show a saved session without the laptop (device, from the workstation history). */
     function openSnapshot(session, why) {
       st.sessionId = session.id; st.items.clear(); st.approvals.clear();
       log.textContent = "";

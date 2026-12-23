@@ -34,6 +34,7 @@
   #drawer .item .s { font-size: 11px; color: var(--faint); }
   #drawer .item .busy { color: var(--accent); }
   #drawer .foot { padding: 10px 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+  #list .ws.warn { display: block; color: var(--warn); text-transform: none; letter-spacing: 0; font-size: 12px; line-height: 1.4; padding: 10px 14px; }
   #drawer .foot .reload { font: inherit; color: var(--warn); background: none; border: 1px solid var(--warn); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
   #scrim { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 9; display: none; }
   #scrim.show { display: block; }
@@ -58,8 +59,8 @@
 <div id="scrim"></div>
 <div id="pair"><div class="box">
   <svg width="64" height="64" viewBox="0 0 24 24" aria-hidden="true"><path d="M1.5 21 8.6 7.2l3.3 5.9 2.6-4.1L22.5 21z" fill="#7fb3d5"/><path d="M8.6 7.2 10.7 11 8.9 12.6 7.4 9.6z" fill="#d9e1ea"/></svg>
-  <h2>Pair this phone</h2>
-  <p>In VS Code run <code>Climber: Pair Phone</code> and scan the QR code with this phone's camera.</p>
+  <h2>Pair this device</h2>
+  <p>In VS Code run <code>Climber: Pair Device</code> and scan the QR code with this device's camera.</p>
   <p id="pair-why"></p>
 </div></div>
 <script src="chat-ui.js"></script>

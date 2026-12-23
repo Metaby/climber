@@ -3,11 +3,11 @@
 How the parts of Climber talk to each other, for anyone who wants to build another client (an
 editor plugin, a terminal UI, a bot) or check what goes over the wire. Climber uses its own small
 protocol instead of ACP (Agent Client Protocol): it carries things ACP has no words for, such as
-per-change approvals, the status panel, timers and watchers, model switching and the phone link.
+per-change approvals, the status panel, timers and watchers, model switching and the device link.
 An ACP adapter on top of this protocol would be a welcome contribution.
 
 ```
-editor ──pipe (NDJSON RPC)── sidecar ──WebSocket (dial-out)── relay ──WebSocket── phone
+editor ──pipe (NDJSON RPC)── sidecar ──WebSocket (dial-out)── relay ──WebSocket── device
                                                                └─HTTP── model engines, MCP servers
 ```
 
@@ -20,10 +20,10 @@ Every part carries a protocol number (`PROTOCOL`, now **3**) and accepts the pre
 |---|---|---|
 | editor → sidecar | `initialize` param `protocol` | too old: error "update the Climber extension" |
 | sidecar → relay | header `x-climber-protocol` | relay closes the socket with code **4426** and what to update |
-| phone → relay | query `proto` on `/phone-ws` | code **4426**, message `{type:"outdated"}`: reload the app |
+| device → relay | query `proto` on `/phone-ws` | code **4426**, message `{type:"outdated"}`: reload the app |
 
-The relay tells phones the lowest protocol among connected laptops (`{type:"sidecar", protocol}`)
-so a phone can say when the laptop runs an older Climber. The constants live in
+The relay tells devices the lowest protocol among connected laptops (`{type:"sidecar", protocol}`)
+so a device can say when the laptop runs an older Climber. The constants live in
 `sidecar/src/protocol.ts`, `relay/src/protocol.ts`, `extension/src/client.ts` and `phone/app.js`;
 a relay test keeps them equal.
 
@@ -43,7 +43,7 @@ No authentication: only the same user's processes can write to the pipe.
 
 **Handshake:** `initialize {clientVersion, protocol, kind: "vscode", workspaces: [folder, ...]}` →
 `{version, build, protocol, model, relayProblem}`. Send it again when the window's folder list
-changes (it replaces the list). `kind: "vscode"` marks an editor window: the phone may only use
+changes (it replaces the list). `kind: "vscode"` marks an editor window: the device may only use
 folders an editor window has open, and the sidecar exits 20 s after the last editor window
 disconnects (unless `runWithoutVsCode` is set). A client gets events for every session it
 created or opened (`session/open`), and list changes (`meta` events) for all sessions.
@@ -55,7 +55,7 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `ping` | | `{pong, version, build, protocol}` |
 | `initialize` | see above | |
 | `sidecar/shutdown` | | editor only; pauses running turns and exits |
-| `workspaces/list` | | folders the phone may use |
+| `workspaces/list` | | folders the device may use |
 | `model/info` | | `{model, sideModel, relay}` |
 | `model/list` | `fresh?` | engines from the relay gateway |
 | `model/switch` | `name` | refused while any agent works; returns `{ok, model, test}` after a quick test |
@@ -114,10 +114,10 @@ sidecar receives over the LAN; `?key=` in the URL still works for protocol 2 sid
 dropped). JSON messages:
 
 - relay → sidecar: `relay-hello {version, protocol}`; `forward {requestId, method, params}` (a
-  phone request: the sidecar runs it like an editor request, with phone rules, and answers
+  device request: the sidecar runs it like an editor request, with device rules, and answers
   `forward-result {requestId, result | error}`); `api-result {requestId, result | error}`;
   `model-switched {name}`.
-- sidecar → relay: `event {sessionId, event}` (broadcast to phones; approvals and questions
+- sidecar → relay: `event {sessionId, event}` (broadcast to devices; approvals and questions
   trigger Web Push); `api {requestId, method, params}` for relay services: `relay/key`,
   `sessions/register`, `history/put|list|get|delete`, `memory/get|set`, `journal/append`,
   `audit/append|list`, `mcp/tools|call`, `models/list|switch`, `pair/issue`, `devices/list|revoke`,
@@ -126,15 +126,15 @@ dropped). JSON messages:
 Model gateway (OpenAI-compatible, LAN or `x-climber-key`): `/gateway/v1/*` (the active engine),
 `/gateway/props`, `/gateway/side/v1/*` (the side model), `/gateway/models`.
 
-## Phone ↔ relay
+## Device ↔ relay
 
 - Pairing: `POST /pair/redeem {token, name}` → `{secret}` (one-time token from the QR code).
-- `GET /phone-ws?device=<secret>&proto=<n>` (WebSocket). Messages from the phone:
+- `GET /phone-ws?device=<secret>&proto=<n>` (WebSocket). Messages from the device:
   `phone-request {requestId, method, params}` → `phone-result {requestId, result | error}`; the
   relay forwards to the laptop that owns the session (lists are merged across laptops). From the
   relay: `phone-hello`, `sidecar {online, protocol}`, `event {sessionId, event}`, `outdated`,
   `unpaired`.
-- Phones may call the session methods above except editor-only ones, and only for folders an
+- Devices may call the session methods above except editor-only ones, and only for folders an
   editor window has open (or, with `runWithoutVsCode`, folders an editor has opened before).
 - HTTP with header `x-climber-device: <secret>`: `/me`, `/history`, `/history/<id>` (read-only
   mirror while the laptop is offline), `POST /push/subscribe`; `/vapid` for the push key.

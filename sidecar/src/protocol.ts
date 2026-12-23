@@ -1,5 +1,5 @@
 /**
- * Climber wire protocol version (VS Code ↔ sidecar, sidecar ↔ relay, phone ↔ relay).
+ * Climber wire protocol version (VS Code ↔ sidecar, sidecar ↔ relay, device ↔ relay).
  * Bump PROTOCOL when messages change incompatibly; every part accepts the previous one
  * (MIN_PROTOCOL) for one release (spec G36: relay upgraded first). Keep in sync with
  * relay/src/protocol.ts, extension/src/client.ts and phone/app.js (a relay test checks).

@@ -2,14 +2,14 @@
 
 A local-first coding agent for VS Code that runs on your own models — any OpenAI-compatible
 server (llama.cpp, vLLM, Ollama, LM Studio, …). Chat in an editor tab, approve every edit and
-command (or let a small side model judge commands), and follow or steer the agent from your phone.
+command (or let a small side model judge commands), and follow or steer the agent from your other devices.
 
 ```
 VS Code ──pipe── sidecar (laptop) ──dials out──▶ relay (your model box) ──▶ model engines
  chat tab          agent loop, tools,              model gateway, MCP tools,      llama.cpp, vLLM, …
- diffs, approvals  sessions, approvals             phone bridge, store, push
+ diffs, approvals  sessions, approvals             device bridge, store, push
                                                         ▲
-                                    phone (PWA) ────────┘  paired by QR code
+                                   devices (PWA) ───────┘  paired by QR code
 ```
 
 - **Agent**: native tool calling with streaming; reads, searches, edits (diff review per change,
@@ -18,17 +18,17 @@ VS Code ──pipe── sidecar (laptop) ──dials out──▶ relay (your m
   Context files: `BELAY.md` and `.climber/*.md`; skills in `.climber/skills/<name>/SKILL.md`.
 - **Approvals**: manual by default; per session "auto" (edits apply, commands go to the side model,
   anything unclear asks; git commit/push always ask). Each approval is bound to its exact content,
-  single-use, expires after 5 minutes; the first answer from VS Code or the phone wins.
-- **Relay** (optional): one place for model engines and switching, MCP tool servers, the phone,
+  single-use, expires after 5 minutes; the first answer from VS Code or a device wins.
+- **Relay** (optional): one place for model engines and switching, MCP tool servers, your devices,
   session history, memory and the audit log. Without a relay the sidecar talks to model endpoints
-  directly (no phone, no gateway tools).
+  directly (no device, no gateway tools).
 
 ## Install
 
 ```bash
 git clone https://github.com/Metaby/climber && cd climber
 npm install
-npm run build            # sidecar, extension (bundles the sidecar and chat UI), relay, phone
+npm run build            # sidecar, extension (bundles the sidecar and chat UI), relay, device app
 npm test
 node extension/scripts/install.mjs   # into ~/.vscode/extensions, then "Developer: Reload Window"
 ```
@@ -49,15 +49,15 @@ Run **Climber: Open Config** in VS Code; it creates the file from [`config.examp
 | `sideModel` | Small model for titles and auto approval (`false` = off; with a relay, the relay's is used) |
 | `compactionThreshold`, `maxParallelSubagents` | Defaults (a relay can set them per model) |
 | `shell` | `auto`, `bash`, `powershell`, `sh` or a path |
-| `runWithoutVsCode` | Default `false`: the sidecar pauses running turns and exits 20 s after the last VS Code window closes. `true`: it keeps running, and the phone can use every folder VS Code has opened before |
-| `workspaces` | With `runWithoutVsCode`: more folders the phone may use |
+| `runWithoutVsCode` | Default `false`: the sidecar pauses running turns and exits 20 s after the last VS Code window closes. `true`: it keeps running, and the device can use every folder VS Code has opened before |
+| `workspaces` | With `runWithoutVsCode`: more folders the device may use |
 
 Per-model settings on the relay (`relay.config.json`, per engine or in `models.defaults`):
 `contextSize`, `compactionPct`, `maxParallelSubagents`, `vision`, and `subagentMode`: while
 subagents run, the main agent `"wait"`s for their reports (default) or `"continue"`s and gets each
 report later.
 
-Workspace rules: the phone can only start or continue chats in a folder that a VS Code window has
+Workspace rules: the device can only start or continue chats in a folder that a VS Code window has
 open. When one of several windows closes, only that window's running chats pause (they resume when the
 folder is opened again); the others go on. With `runWithoutVsCode`, nothing pauses. After a reboot,
 opening VS Code once starts the sidecar again, or start it yourself with `node <extension>/dist/sidecar/index.js`.
@@ -73,21 +73,21 @@ process), `http` (any Streamable-HTTP MCP server), and the built-ins `searxng` a
 optionally limited to some engines.
 
 Run it: `node relay/dist/index.js` from a folder with `relay.config.json` and the PWA files in
-`./phone` (copy `phone/*`). For phones and away-from-home use, put a TLS reverse proxy in front.
+`./phone` (copy `phone/*`). For devices and away-from-home use, put a TLS reverse proxy in front.
 Paths that must reach the relay without any other login: `/dial-ws`, `/gateway/*` (the relay checks
 its own key), `/manifest.webmanifest` and the icons (needed to install the PWA). Everything else can
 sit behind an extra login if you have one.
 
-### Phone
+### Device
 
-**Climber: Pair Phone** shows a QR code (one-time, 5 minutes). Scan it, open the page, then "Add to
+**Climber: Pair Device** shows a QR code (one-time, 5 minutes). Scan it, open the page, then "Add to
 Home Screen". Unpair devices in the same panel; they are disconnected at once.
 
 ## Security model
 
 - The VS Code ↔ sidecar pipe is local and unauthenticated (two processes of the same user).
 - The sidecar dials out to the relay; it is trusted from the LAN or with the relay key, which it
-  receives only over the LAN. Phones need a device secret from pairing.
+  receives only over the LAN. Devices need a device secret from pairing.
 - File tools are confined to the workspace (symlinks out are refused); shell commands run in the
   workspace with an allowlisted environment and need approval; installs, paths outside the
   workspace and git commands that change history or remotes always ask, even in auto mode.

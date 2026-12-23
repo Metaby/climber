@@ -24,6 +24,8 @@ export type TranscriptItem =
       /** Snapshot id of an applied write (Undo), and whether it was undone. */
       undo?: string;
       undone?: boolean;
+      /** spawn_subagent rows: the subagent's applied edits, each undoable from here. */
+      subEdits?: { sessionId: string; itemId: string; summary: string; undone?: boolean }[];
     };
 
 export interface StatusEntry { at: number; phase: string; text: string; }
@@ -55,6 +57,8 @@ export interface Session extends SessionMeta {
   pendingQuestion?: string;
   /** Notes for the model (e.g. an undone edit), added to the next message. */
   pendingNotes?: string[];
+  /** Subagents running in the background (subagentMode "continue"); left over after a restart = interrupted. */
+  backgroundTasks?: { itemId: string; task: string; startedAt: number }[];
   /** Write guard: hash of each file as the agent last read or wrote it (kept across restarts). */
   readHashes?: Record<string, string>;
   titled: boolean;
