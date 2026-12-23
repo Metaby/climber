@@ -12,6 +12,7 @@ let client: SidecarClient;
 let output: vscode.OutputChannel;
 let statusItem: vscode.StatusBarItem;
 let sessionsView: SessionsProvider;
+let statusView: StatusProvider;
 let ctx: vscode.ExtensionContext;
 
 const log = (s: string) => output?.appendLine(`[${new Date().toLocaleTimeString()}] ${s}`);
@@ -321,6 +322,65 @@ class SessionsProvider implements vscode.TreeDataProvider<any> {
   }
 }
 
+/** Status of all chats: latest entries of each chat's status panel and its running status timers. */
+class StatusProvider implements vscode.TreeDataProvider<any> {
+  private emitter = new vscode.EventEmitter<void>();
+  readonly onDidChangeTreeData = this.emitter.event;
+  private timer: NodeJS.Timeout | null = null;
+
+  refresh(): void {
+    if (this.timer) return;
+    this.timer = setTimeout(() => { this.timer = null; this.emitter.fire(); }, 400);
+  }
+
+  async getChildren(parent?: any): Promise<any[]> {
+    if (parent?.chat) {
+      const s = parent.chat;
+      return [
+        ...s.timers.map((t: any) => ({ timerOf: s, t })),
+        ...s.entries.slice().reverse().map((e: any) => ({ entryOf: s, e })),
+      ];
+    }
+    if (parent) return [];
+    if (!client.connected) { try { await client.ensure(); } catch { return []; } }
+    const r = await client.call<any>("status/overview", { workspaceRoots: workspaceRoots() }).catch(() => ({ sessions: [] }));
+    return r.sessions.map((s: any) => ({ chat: s }));
+  }
+
+  getTreeItem(x: any): vscode.TreeItem {
+    const hm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    if (x.chat) {
+      const s = x.chat;
+      const last = s.entries[s.entries.length - 1];
+      const item = new vscode.TreeItem(s.title, vscode.TreeItemCollapsibleState.Collapsed);
+      item.id = `status-${s.id}`;
+      item.description = last ? `${last.text} · ${hm(last.at)}` : s.timers.length ? "timer running" : "";
+      item.tooltip = new vscode.MarkdownString([`**${s.title}**`, ...s.entries.slice(-5).reverse().map((e: any) => `${hm(e.at)} · ${e.phase}: ${e.text}`)].join("\n\n"));
+      item.iconPath = s.waiting ? new vscode.ThemeIcon("bell-dot", new vscode.ThemeColor("charts.yellow"))
+        : new vscode.ThemeIcon(s.timers.length ? "watch" : s.busy ? "loading~spin" : "pulse");
+      item.contextValue = "statusChat";
+      item.command = { command: "climber.openChat", title: "Open", arguments: [s.id] };
+      return item;
+    }
+    if (x.timerOf) {
+      const t = x.t;
+      const item = new vscode.TreeItem(`every ${t.everyMin} min: ${t.task.split("\n")[0]}`, vscode.TreeItemCollapsibleState.None);
+      item.id = `timer-${t.id}`;
+      item.description = `${t.checks} check(s)${t.skipped ? `, ${t.skipped} skipped` : ""} · until ${hm(t.until)}`;
+      item.tooltip = `${t.task}\n\nNext check ${t.nextAt ? hm(t.nextAt) : "?"}; checks are skipped while the chat works.`;
+      item.iconPath = new vscode.ThemeIcon("watch");
+      item.contextValue = "statusTimer";
+      return item;
+    }
+    const e = x.e;
+    const item = new vscode.TreeItem(`${hm(e.at)}  ${e.text}`, vscode.TreeItemCollapsibleState.None);
+    item.description = e.phase;
+    item.tooltip = `${e.phase}\n${e.text}`;
+    item.command = { command: "climber.openChat", title: "Open", arguments: [x.entryOf.id] };
+    return item;
+  }
+}
+
 /** Search all chats of the open folders (titles and text, archive included) and open the one picked. */
 async function searchChats(): Promise<void> {
   const qp = vscode.window.createQuickPick<vscode.QuickPickItem & { id?: string }>();
@@ -441,11 +501,13 @@ export function activate(context: vscode.ExtensionContext): void {
   statusItem.command = "climber.newChat";
   client = new SidecarClient(sidecarConfig, log);
   sessionsView = new SessionsProvider();
+  statusView = new StatusProvider();
 
   client.onEvent = (sessionId, ev) => {
     for (const p of ChatPanel.panels) if (p.sessionId === sessionId) p.post({ type: "event", sessionId, event: ev });
     if (ev.type === "meta" || ev.type === "turn-end" || ev.type === "approval" || ev.type === "approval-done" || (ev.type === "item" && ev.item?.kind === "question")
       || (ev.type === "status" && !ev.status?.busy)) sessionsView.refresh();
+    if (ev.type === "panel" || ev.type === "meta" || (ev.type === "item" && ev.item?.name === "status_timer")) statusView.refresh();
     if (ev.type === "approval") notifyApproval(sessionId, ev.approval);
     if (ev.type === "item" && ev.item?.kind === "question" && ev.item.answer === undefined) notifyQuestion(sessionId, ev.item);
     if (ev.type === "approval-done" && reviews.delete(ev.id)) lensEmitter.fire();
@@ -480,6 +542,9 @@ export function activate(context: vscode.ExtensionContext): void {
 
   const tree = vscode.window.createTreeView("climber.sessions", { treeDataProvider: sessionsView });
   sessionsView.view = tree;
+  const statusTree = vscode.window.createTreeView("climber.status", { treeDataProvider: statusView });
+  statusTree.onDidChangeVisibility((e) => { if (e.visible) statusView.refresh(); });
+  context.subscriptions.push(statusTree);
   tree.onDidChangeVisibility((e) => {
     if (e.visible) { sessionsView.refresh(); if (ChatPanel.panels.size === 0) ChatPanel.create(null); }
   });
@@ -538,6 +603,12 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("climber.openChat", (sessionId?: string) => ChatPanel.create(typeof sessionId === "string" ? sessionId : null)),
     vscode.commands.registerCommand("climber.refreshSessions", () => sessionsView.refresh()),
     vscode.commands.registerCommand("climber.searchSessions", () => searchChats()),
+    vscode.commands.registerCommand("climber.refreshStatus", () => statusView.refresh()),
+    vscode.commands.registerCommand("climber.stopTimer", async (x: any) => {
+      if (!x?.t?.id) return;
+      await client.call("watcher/cancel", { id: x.t.id }).catch((e) => vscode.window.showErrorMessage(`Climber: ${(e as Error).message}`));
+      statusView.refresh();
+    }),
     vscode.commands.registerCommand("climber.renameSession", async (s: any) => {
       if (!s?.id) return;
       const title = await vscode.window.showInputBox({ title: "Rename chat", value: s.title, valueSelection: [0, String(s.title ?? "").length], validateInput: (v) => (v.trim() ? null : "The title cannot be empty") });

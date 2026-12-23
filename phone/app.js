@@ -130,7 +130,8 @@
         if (msg.event.type === "approval-done") closeNotifications(msg.event.id);
         if (msg.event.type === "item" && msg.event.item && msg.event.item.kind === "question" && msg.event.item.answer !== undefined) closeNotifications(msg.event.item.id);
         if (msg.event.type === "meta" || msg.event.type === "turn-end" || msg.event.type === "approval" || msg.event.type === "approval-done"
-          || (msg.event.type === "item" && msg.event.item && msg.event.item.kind === "question")) refreshList();
+          || (msg.event.type === "item" && msg.event.item && (msg.event.item.kind === "question" || msg.event.item.name === "status_timer"))
+          || (msg.event.type === "panel" && $("drawer").classList.contains("open"))) refreshList();
       } else if (msg.type === "sidecar") {
         const was = sidecarOnline;
         sidecarOnline = !!msg.online;
@@ -216,9 +217,10 @@
       commit();
       return;
     }
-    const [{ sessions }, wsInfo, archived] = await Promise.all([
+    const [{ sessions }, wsInfo, archived, status] = await Promise.all([
       rpc("session/list", {}), rpc("workspaces/list", {}), rpc("session/list", { archivedOnly: true }).catch(() => ({ sessions: [] })),
-    ]).catch(() => [{ sessions: [] }, { workspaces: [] }, { sessions: [] }]);
+      rpc("status/overview", {}).catch(() => ({ sessions: [] })),
+    ]).catch(() => [{ sessions: [] }, { workspaces: [] }, { sessions: [] }, { sessions: [] }]);
     const workspaces = wsInfo.workspaces || [];
     // Laptop online but no VS Code window connected: nothing can start or continue; say why.
     noEditor = wsInfo.editors === 0 && !wsInfo.runWithoutVsCode;
@@ -230,6 +232,18 @@
         ? "No VS Code window is connected on the laptop. Open VS Code there (or run \u201cDeveloper: Reload Window\u201d) to start or continue chats; until then chats are read-only."
         : `${wsInfo.editors} VS Code window(s) are connected, but none has a project folder open (windows showing single files don't count). Open the folder in VS Code, or reload its window, to start or continue chats.`;
       list.appendChild(note);
+    }
+    // Status of all chats: latest status entry, running status timers (like VS Code's Status view).
+    if (status.sessions.length) {
+      const head = document.createElement("div"); head.className = "ws"; head.textContent = "Status";
+      list.appendChild(head);
+      const hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      for (const s of status.sessions.slice(0, 8)) {
+        const last = s.entries[s.entries.length - 1];
+        const timers = s.timers.length ? `⏰ ${s.timers.length} timer${s.timers.length > 1 ? "s" : ""} · ` : "";
+        list.appendChild(item(s.title, timers + (last ? `${last.text} · ${hm(last.at)}` : "waiting for the first check"), "status" + (s.waiting ? " waiting" : ""),
+          () => { closeDrawer(); ui.open(s.id).catch((e) => ui.notice(String(e.message || e), "error")); }));
+      }
     }
     const groups = new Map();
     for (const w of workspaces) groups.set(w.toLowerCase(), { root: w, open: true, items: [] });

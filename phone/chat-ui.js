@@ -20,6 +20,7 @@
     { name: "/belay", desc: "Show the instructions and context files the agent has loaded." },
     { name: "/memory", desc: "View and edit the memory shared by all workspaces." },
     { name: "/status", arg: "<minutes|off>", desc: "Ask for a status update every N minutes during long tasks." },
+    { name: "/timer", arg: "every 5m for 2h <task>", desc: "Repeating status check: each result goes to the status panel, not the chat. Alone: list; /timer stop <id>." },
     { name: "/watchers", desc: "List this chat's timers and watchers." },
     { name: "/hooks", desc: "Show your hooks: your own commands that run at fixed moments." },
     { name: "/audit", desc: "Show the audit log kept on the workstation." },
@@ -317,11 +318,20 @@
         const row = h("div", "c-row " + it.status);
         const glyph = { running: "●", waiting: "?", ok: "✓", error: "✗", denied: "⊘" }[it.status] || "•";
         const hd = h("div", "h"); hd.append(h("span", "glyph", glyph), h("span", "ttl", it.title), h("span", "sum", it.summary || (it.status === "running" ? "running…" : it.status === "waiting" ? "waiting for approval" : "")));
-        if (it.approvedBy === "auto" || it.approvedBy === "side-model" || it.approvedBy === "all") {
+        if (it.approvedBy === "auto" || it.approvedBy === "side-model" || it.approvedBy === "all" || it.approvedBy === "timer") {
           // Subtle mark: approved without asking (auto mode, allow all) or after the side model checked the command.
-          const by = h("span", "c-by " + it.approvedBy, it.approvedBy === "auto" ? "auto-approved" : it.approvedBy === "all" ? "allowed (allow all)" : "approved by side model");
-          by.title = it.approvedBy === "auto" ? "Approved automatically (auto mode)" : it.approvedBy === "all" ? "Ran without asking: this chat is in allow all mode" : "Approved by the side model (auto mode)";
+          const by = h("span", "c-by " + it.approvedBy, it.approvedBy === "auto" ? "auto-approved" : it.approvedBy === "all" ? "allowed (allow all)" : it.approvedBy === "timer" ? "approved before (timer)" : "approved by side model");
+          by.title = it.approvedBy === "auto" ? "Approved automatically (auto mode)" : it.approvedBy === "all" ? "Ran without asking: this chat is in allow all mode" : it.approvedBy === "timer" ? "You approved this for an earlier check of the same timer" : "Approved by the side model (auto mode)";
           hd.appendChild(by);
+        }
+        if (it.timer && !it.timer.ended && !st.readOnly) {
+          // A status timer's row: stop it here.
+          const stop = h("button", "c-undo", "Stop"); stop.title = "Stop this timer";
+          stop.onclick = async (ev) => {
+            ev.stopPropagation(); stop.disabled = true;
+            try { await host.rpc("watcher/cancel", { id: it.timer.id }); } catch (err) { stop.disabled = false; localNotice(String(err.message || err), "warn"); }
+          };
+          hd.appendChild(stop);
         }
         if (it.undo && !it.undone && it.status === "ok" && !st.readOnly) {
           const u = h("button", "c-undo", "Undo"); u.title = "Put the file back as it was before this change";
@@ -1005,6 +1015,28 @@
             (new Set(versions).size > 1 ? "The parts run different versions. Update the older ones (VS Code: install the extension and reload the window; device: reload the app)."
               : `All parts run Climber ${VERSION}.`);
           sheet("Versions", text, false);
+          return;
+        }
+        case "/timer": case "/timers": {
+          if (!need()) return;
+          const a = args.trim();
+          const stopM = /^(stop|off|cancel)\s+(\S+)$/i.exec(a);
+          if (stopM) { const ok = (await host.rpc("watcher/cancel", { id: stopM[2] })).ok; localNotice(ok ? `Timer ${stopM[2]} stopped.` : `No timer ${stopM[2]}.`, ok ? "" : "warn"); return; }
+          if (!a) {
+            const r = await host.rpc("session/watchers", { sessionId: sid });
+            const timers = r.watchers.filter((w) => w.status);
+            sheet("Status timers", timers.length ? timers.map((w) => `${w.id}  every ${(w.everyMs || 60000) / 60000} min until ${new Date(w.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${w.checks || 0} check(s)${w.skipped ? `, ${w.skipped} skipped (chat busy)` : ""}\n    ${w.note}`).join("\n\n") + "\n\nStop one: /timer stop <id>, or Stop on its row in the chat."
+              : "No status timers in this chat.\n\nStart one: /timer every 5m for 2h check the download of qwen5.gguf\n(every: at least 1 minute; for: how long, default 2 hours). Each check's one-line result goes to the status panel.", false);
+            return;
+          }
+          // /timer every 5m [for 2h] <task>
+          const m = /^every\s+(\d+(?:\.\d+)?)\s*(s|sec|m|min|h)?\s+(?:for\s+(\d+(?:\.\d+)?)\s*(m|min|h)?\s+)?([\s\S]+)$/i.exec(a);
+          if (!m) { localNotice("Usage: /timer every 5m for 2h <what to check>   ·   /timer (list)   ·   /timer stop <id>", "warn"); return; }
+          const toMin = (n, u) => { const v = Number(n); const unit = (u || "m").toLowerCase(); return unit.startsWith("h") ? v * 60 : unit.startsWith("s") ? v / 60 : v; };
+          const every = toMin(m[1], m[2]);
+          if (every < 1) localNotice("Each check is a model call, so the shortest interval is 1 minute.", "warn");
+          const { timer } = await host.rpc("timer/create", { sessionId: sid, everyMinutes: Math.max(1, every), forMinutes: m[3] ? toMin(m[3], m[4]) : undefined, task: m[5].trim() });
+          localNotice(`Timer ${timer.id}: every ${timer.everyMs / 60000} min until ${new Date(timer.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. Results go to the status panel.`);
           return;
         }
         case "/watchers": {

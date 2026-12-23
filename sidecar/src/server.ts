@@ -185,7 +185,10 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   };
   const isOpen = (root: string) => openWorkspaces().some((w) => w === "*" || norm(w) === norm(root));
 
-  const watchers = new Watchers(opts.dataDir, (w, detail) => agent.wake(w.sessionId, `${detail}\nYour note: ${w.note}`));
+  const watchers = new Watchers(opts.dataDir,
+    (w, detail) => { if (w.status) void agent.statusTick(w); else agent.wake(w.sessionId, `${detail}\nYour note: ${w.note}`); },
+    undefined,
+    (w) => agent.timerEnded(w, "time is up"));
   if (opts.watcherIntervalMs !== null) watchers.start(opts.watcherIntervalMs ?? 3000);
 
   const { hooks, problems: hookProblems } = normalizeHooks(opts.hooks);
@@ -493,7 +496,34 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         };
       }
       case "session/watchers": return { watchers: watchers.list(String(p.sessionId)) };
-      case "watcher/cancel": return { ok: watchers.cancel(String(p.id)) };
+      case "watcher/cancel": {
+        const w = watchers.get(String(p.id));
+        const ok = watchers.cancel(String(p.id));
+        if (ok && w?.status) agent.timerEnded(w, "stopped");
+        return { ok };
+      }
+      case "timer/create": {
+        // A status timer set by the user (/timer): every N minutes a check whose result goes to the status panel.
+        const s = requireSession(p.sessionId);
+        requireOpenForRemote(client, s.workspaceRoot);
+        const w = await agent.createStatusTimer(s, { everyMin: Number(p.everyMinutes), forMin: p.forMinutes === undefined ? undefined : Number(p.forMinutes), task: String(p.task ?? ""), by: "user" });
+        return { timer: w };
+      }
+      case "status/overview": {
+        // Every chat of these folders with status entries or a running status timer, newest first.
+        const roots = Array.isArray(p.workspaceRoots) ? p.workspaceRoots.map((r: unknown) => norm(String(r))) : null;
+        const out = store.all()
+          .filter((x) => !x.parentId && !x.archived && (!roots || roots.includes(norm(x.workspaceRoot))))
+          .map((x) => ({ x, timers: watchers.list(x.id).filter((w) => w.status) }))
+          .filter(({ x, timers }) => (x.panel?.length ?? 0) > 0 || timers.length > 0)
+          .map(({ x, timers }) => ({
+            ...meta(x), busy: agent.isBusy(x.id), ...waiting(x.id),
+            entries: (x.panel ?? []).slice(-10),
+            timers: timers.map((w) => ({ id: w.id, everyMin: (w.everyMs ?? 60_000) / 60_000, until: w.until, task: w.note, checks: w.checks ?? 0, skipped: w.skipped ?? 0, nextAt: w.fireAt })),
+          }))
+          .sort((a, b) => (b.entries.at(-1)?.at ?? b.updatedAtMs) - (a.entries.at(-1)?.at ?? a.updatedAtMs));
+        return { sessions: out };
+      }
 
       case "approval/respond": {
         const by = client.kind === "relay" ? "device" : client.kind;

@@ -70,6 +70,8 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `session/status` | `sessionId` | |
 | `session/setMode` | `sessionId, mode: "manual" \| "auto" \| "all"` | clients confirm before `auto` and `all` |
 | `session/setHostAccess` | `sessionId, on` | clients confirm before turning it on |
+| `timer/create` | `sessionId, everyMinutes, forMinutes?, task` | status timer (every ≥ 1 min); its row is a tool item with `timer` |
+| `status/overview` | `workspaceRoots?` | chats with status entries or status timers: `entries`, `timers`, `waiting` |
 | `session/thinking` | `sessionId` | `{level, levels, default, chosen}` for the current model |
 | `session/setThinking` | `sessionId, level` | a level the model offers, or `null`/`"default"` |
 | `session/setStatusInterval` | `sessionId, minutes` | 0 = off |

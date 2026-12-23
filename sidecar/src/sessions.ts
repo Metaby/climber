@@ -23,7 +23,9 @@ export type TranscriptItem =
       /** Subagent attribution (nested display). */
       subagent?: { id: string; task: string };
       /** Who approved it, when it needed approval: auto mode, the side model, or the user. */
-      approvedBy?: "auto" | "side-model" | "user" | "all";
+      approvedBy?: "auto" | "side-model" | "user" | "all" | "timer";
+      /** A status timer's row: its settings (the row shows the latest result; ended = stopped). */
+      timer?: { id: string; everyMin: number; until?: number; task: string; ended?: string };
       /** Snapshot id of an applied write (Undo), and whether it was undone. */
       undo?: string;
       undone?: boolean;
@@ -83,6 +85,8 @@ export interface Session extends SessionMeta {
   pendingNotes?: string[];
   /** Subagents running in the background (subagentMode "continue"); left over after a restart = interrupted. */
   backgroundTasks?: { itemId: string; task: string; startedAt: number }[];
+  /** A status timer's check runs in a short-lived child session: the timer's id (remembered approvals). */
+  timerId?: string;
   /** Write guard: hash of each file as the agent last read or wrote it (kept across restarts). */
   readHashes?: Record<string, string>;
   titled: boolean;

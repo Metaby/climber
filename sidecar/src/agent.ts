@@ -8,7 +8,7 @@ import { prepareCall, toolSpecs, Workspace, type ApprovalInfo, type ExtraTool, t
 import { buildSystemPrompt } from "./prompt.js";
 import { loadSkills } from "./skills.js";
 import { assessCommand, sandboxEnv, shellKind } from "./shell.js";
-import type { Watchers, WatchKind } from "./watchers.js";
+import { MIN_STATUS_EVERY_MS, type Watch, type Watchers, type WatchKind } from "./watchers.js";
 import { captureWindow, classifyWindow, classifyWindowFull, listWindows } from "./screenshot.js";
 import type { RelayClient } from "./relayClient.js";
 import { hash, type Snapshot, type Snapshots } from "./snapshots.js";
@@ -442,6 +442,111 @@ export class Agent {
     const def = info?.thinking?.default ?? null;
     const chosen = s.thinking ?? null;
     return { level: chosen && levels.includes(chosen) ? chosen : def, levels, default: def, chosen };
+  }
+
+  // ---------------------------------------------------------------- status timers
+
+  private statusRuns = new Set<string>();
+
+  /** A repeating status check (agent tool or /timer): one row in the chat shows its latest result. */
+  async createStatusTimer(s: Session, o: { everyMin: number; forMin?: number; task: string; by: "agent" | "user" }): Promise<Watch> {
+    const watchers = this.d.watchers;
+    if (!watchers) throw new Error("timers are not available");
+    const task = o.task.trim().slice(0, 1000);
+    if (!task) throw new Error("the timer needs a task (what each check does)");
+    const everyMs = Math.max(MIN_STATUS_EVERY_MS, Math.round((Number.isFinite(o.everyMin) ? o.everyMin : 1) * 60_000));
+    const forMs = Math.min(1440, Math.max(1, Number.isFinite(o.forMin as number) ? (o.forMin as number) : 120)) * 60_000;
+    const now = Date.now();
+    const w = await watchers.add({ sessionId: s.id, kind: "timer", target: `every ${everyMs / 60_000} min`, note: task, fireAt: now + everyMs, everyMs, status: true, until: now + forMs, by: o.by, checks: 0 });
+    const row = this.addItem(s, {
+      id: newId("tool"), kind: "tool", at: now, name: "status_timer", title: `⏰ every ${everyMs / 60_000} min`,
+      status: "ok", summary: `${task.split("\n")[0].slice(0, 80)} · first check at ${new Date(now + everyMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
+      detail: `Task: ${task}\nUntil ${new Date(now + forMs).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}; results also go to the status panel.\n\n`,
+      timer: { id: w.id, everyMin: everyMs / 60_000, until: w.until, task },
+    }) as ToolItem;
+    w.itemId = row.id;
+    watchers.update(w);
+    this.audit("timer", `${s.id}: ${w.id} every ${everyMs / 60_000} min until ${new Date(w.until!).toISOString()} (${o.by}): ${task}`);
+    this.d.store.save(s);
+    return w;
+  }
+
+  private timerRow(s: Session, w: Watch): ToolItem | undefined {
+    const it = w.itemId ? s.items.find((i) => i.id === w.itemId) : undefined;
+    return it && it.kind === "tool" ? it : undefined;
+  }
+
+  /** A status timer ended (time up, stopped, or its check said DONE): its row says so. */
+  timerEnded(w: Watch, why: string): void {
+    const s = this.d.store.get(w.sessionId);
+    const row = s && this.timerRow(s, w);
+    if (!s || !row || !row.timer) return;
+    row.timer = { ...row.timer, ended: why };
+    row.summary = `${why}${w.checks ? ` · ${w.checks} check(s)` : ""}${row.summary && !/first check at/.test(row.summary) ? ` · last: ${row.summary.replace(/ · \d+ check\(s\)$/, "")}` : ""}`.slice(0, 300);
+    if (row.status === "running" || row.status === "waiting") row.status = "ok";
+    this.updateItem(s, row);
+    this.d.store.save(s);
+  }
+
+  /**
+   * A status timer fired: run its check in a short-lived child session that sees the chat so far
+   * (so it knows what "the download" is) but adds nothing to it; the one-line result goes to the
+   * status panel and the timer's row. Skipped while the chat works, or while the last check runs.
+   */
+  async statusTick(w: Watch): Promise<void> {
+    const watchers = this.d.watchers;
+    const parent = this.d.store.get(w.sessionId);
+    if (!watchers) return;
+    if (!parent || parent.archived) { watchers.cancel(w.id); return; }
+    if (this.runs.has(parent.id) || this.statusRuns.has(w.id) || (this.d.isWorkspaceOpen && !this.d.isWorkspaceOpen(parent.workspaceRoot))) {
+      w.skipped = (w.skipped ?? 0) + 1; watchers.update(w); return;
+    }
+    const row = this.timerRow(parent, w);
+    this.statusRuns.add(w.id);
+    const child = this.d.store.create(parent.workspaceRoot, parent.workspaceId);
+    child.parentId = parent.id; child.approvalMode = parent.approvalMode; child.hostAccess = parent.hostAccess; child.thinking = parent.thinking;
+    child.title = `timer: ${w.note.slice(0, 50)}`; child.titled = true; child.timerId = w.id;
+    child.messages = JSON.parse(JSON.stringify(parent.messages)); child.summary = parent.summary;
+    if (row) this.childItem.set(child.id, { parentId: parent.id, itemId: row.id });
+    const steps: string[] = [];
+    this.redirect.set(child.id, (ev) => {
+      if (ev.type === "item" && ev.item.kind === "tool" && ["ok", "error", "denied"].includes(ev.item.status)) steps.push(`${ev.item.status === "ok" ? "✓" : "✗"} ${ev.item.title}`);
+      else if (ev.type === "approval" && row) {
+        row.status = "waiting"; this.updateItem(parent, row);
+        this.d.emit(parent.id, { type: "approval", approval: { ...ev.approval, toolItemId: row.id, title: `Timer: ${ev.approval.title}` } });
+      } else if (ev.type === "approval-done" && row) { row.status = "running"; this.updateItem(parent, row); this.d.emit(parent.id, ev); }
+    });
+    const run: Run = { abort: new AbortController(), status: { busy: true, phase: "thinking", line: "status check…", ctx: this.ctx(0), tokPerSec: null, model: this.lastModel?.id ?? null } };
+    this.runs.set(child.id, run);
+    if (row) { row.status = "running"; this.updateItem(parent, row); }
+    const prompt = `[Status check from your timer ${w.id} (every ${(w.everyMs ?? 60_000) / 60_000} min) — not typed by the user. Task: ${w.note}\n`
+      + `Do only this check: use tools if needed, start nothing new, change nothing. Then answer with ONE short line for the status panel, `
+      + `e.g. "Download qwen5.gguf: 62 % (18.4 of 29.7 GB), 3.1 GB/s". If the job is finished or cannot continue, start the line with "DONE:" and the timer stops.]`;
+    let text = "";
+    try { text = await this.turn(child, prompt, run, "subagent"); }
+    catch (e) { text = `check failed: ${e instanceof Error ? e.message : String(e)}`; }
+    finally {
+      this.runs.delete(child.id); this.redirect.delete(child.id); this.childItem.delete(child.id); this.statusRuns.delete(w.id);
+      this.d.store.remove(child.id);
+    }
+    const first = (text.split("\n").map((l) => l.trim()).find(Boolean) ?? "no result").replace(/^[*_`]+|[*_`]+$/g, "");
+    const done = /^DONE\b:?/i.test(first);
+    const line = first.replace(/^DONE\b:?\s*/i, "").slice(0, 300) || "done";
+    const live = watchers.get(w.id) ?? w;
+    live.checks = (live.checks ?? 0) + 1;
+    const entry: StatusEntry = { at: Date.now(), phase: `⏰ ${w.note.split("\n")[0].slice(0, 40)}`, text: line };
+    parent.panel = [...(parent.panel ?? []), entry].slice(-50);
+    parent.lastStatusAt = entry.at;
+    this.d.emit(parent.id, { type: "panel", entries: parent.panel });
+    if (row) {
+      row.status = "ok";
+      row.summary = `${line} · ${live.checks} check(s)`.slice(0, 300);
+      row.detail = `${row.detail ?? ""}${new Date(entry.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}  ${line}${steps.length ? `\n    ${steps.join("\n    ")}` : ""}\n`.slice(-20_000);
+      this.updateItem(parent, row);
+    }
+    if (done) { watchers.cancel(w.id); this.timerEnded(live, "finished"); }
+    else watchers.update(live);
+    this.d.store.save(parent);
   }
 
   /** Start a turn. Resolves when it finishes; throws immediately if the session is busy. */
@@ -885,6 +990,10 @@ export class Agent {
     // user's own rules (Climber's settings, a failed beforeCommand hook).
     if (s.approvalMode === "all" && !info.always?.length) { this.record(s, "approved", "allow-all", info); item.approvedBy = "all"; return { decision: "approved" }; }
     if (s.approvalMode === "all") info = { ...info, forceManual: info.always };
+    // A status timer's check: what the user approved for an earlier check of this timer runs again.
+    const timer = s.timerId ? this.d.watchers?.get(s.timerId) : undefined;
+    const timerKey = timer ? `${info.kind}\n${info.command ?? info.path ?? info.title}` : "";
+    if (timer && !info.always?.length && timer.approved?.includes(timerKey)) { this.record(s, "approved", "timer (approved before)", info); item.approvedBy = "timer"; return { decision: "approved" }; }
     if (s.approvalMode === "auto" && !info.forceManual?.length && info.kind !== "status") {
       // Edits apply directly; screenshots only go to the user's own model and are not kept unless stored.
       if (info.kind === "edit" || info.kind === "screenshot") { this.record(s, "approved", "auto-mode", info); item.approvedBy = "auto"; return { decision: "approved" }; }
@@ -905,6 +1014,10 @@ export class Agent {
     const d = await decision;
     this.record(s, d, decidedBy(), info);
     if (d === "approved") item.approvedBy = "user";
+    if (timer && d === "approved" && !info.always?.length && !timer.approved?.includes(timerKey)) {
+      timer.approved = [...(timer.approved ?? []), timerKey];
+      this.d.watchers?.update(timer);
+    }
     this.emit(s.id, { type: "approval-done", id: approval.id, decision: d, by: decidedBy() });
     return { decision: d, hunks: hunks() };
   }
@@ -1013,6 +1126,13 @@ export class Agent {
           const w = await watchers.add({ sessionId: s.id, kind: "timer", target: `${a.minutes} min`, note: String(a.note ?? ""), fireAt: Date.now() + ms, everyMs: a.repeat ? ms : undefined });
           return { result: `timer ${w.id} set for ${a.minutes} min${a.repeat ? " (repeating)" : ""}`, summary: `timer ${w.id}: ${a.minutes} min` };
         } })));
+      tools.push(fn("status_timer", "Repeating status check, e.g. for a long download, build or job: every `every_minutes` (at least 1) a short check runs the `task` (it may use tools) and its one-line result goes to the status panel, not the chat. Checks are skipped while this chat is working. A check that answers \"DONE: …\" ends the timer; cancel_watcher ends it too.",
+        { every_minutes: { type: "number", description: "Interval, at least 1" }, for_minutes: { type: "number", description: "Stop after this long (default 120, at most 1440)" },
+          task: { type: "string", description: "What each check does and reports, self-contained, e.g. \"Report the size of models/qwen5.gguf against 29.7 GB and the download speed\"" } }, ["every_minutes", "task"],
+        (a) => ({ execute: async () => {
+          const w = await this.createStatusTimer(s, { everyMin: Number(a.every_minutes), forMin: a.for_minutes === undefined ? undefined : Number(a.for_minutes), task: String(a.task ?? ""), by: "agent" });
+          return { result: `status timer ${w.id}: every ${w.everyMs! / 60_000} min until ${new Date(w.until!).toLocaleTimeString()}; results go to the status panel`, summary: `${w.id}: every ${w.everyMs! / 60_000} min` };
+        } })));
       tools.push(fn("watch", "Watch a file (in the workspace), a process (name or PID) or a URL, and wake this session when it changes (file modified, process started/exited, URL status changed).",
         { kind: { type: "string", enum: ["file", "process", "url"] }, target: { type: "string" }, note: { type: "string" }, repeat: { type: "boolean", description: "Keep watching after the first change" } }, ["kind", "target", "note"],
         (a) => {
@@ -1032,7 +1152,9 @@ export class Agent {
         } })));
       tools.push(fn("cancel_watcher", "Cancel a timer or watcher by id.", { id: { type: "string" } }, ["id"],
         (a) => ({ execute: async () => {
+          const w = watchers.get(String(a.id));
           const ok = watchers.cancel(String(a.id), s.id);
+          if (ok && w?.status) this.timerEnded(w, "stopped by the agent");
           return { result: ok ? "cancelled" : "no such timer/watcher in this session", summary: ok ? `cancelled ${a.id}` : "not found", isError: !ok };
         } })));
     }

@@ -42,10 +42,19 @@
           "id": "climber.sessions",
           "name": "Sessions",
           "icon": "media/climber-activity.svg"
+        },
+        {
+          "id": "climber.status",
+          "name": "Status",
+          "icon": "media/climber-activity.svg"
         }
       ]
     },
     "viewsWelcome": [
+      {
+        "view": "climber.status",
+        "contents": "No status yet. Agents write progress here, and status timers post each check's result here (/timer every 5m for 2h <task>)."
+      },
       {
         "view": "climber.sessions",
         "contents": "No Climber sessions in this workspace yet.\n[New Chat](command:climber.newChat)"
@@ -78,6 +87,16 @@
         "command": "climber.archiveSession",
         "title": "Archive Session",
         "icon": "$(archive)"
+      },
+      {
+        "command": "climber.stopTimer",
+        "title": "Stop Timer",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "climber.refreshStatus",
+        "title": "Refresh",
+        "icon": "$(refresh)"
       },
       {
         "command": "climber.renameSession",
@@ -158,6 +177,11 @@
       ],
       "view/title": [
         {
+          "command": "climber.refreshStatus",
+          "when": "view == climber.status",
+          "group": "navigation@1"
+        },
+        {
           "command": "climber.newChat",
           "when": "view == climber.sessions",
           "group": "navigation@1"
@@ -190,6 +214,11 @@
       ],
       "view/item/context": [
         {
+          "command": "climber.stopTimer",
+          "when": "view == climber.status && viewItem == statusTimer",
+          "group": "inline"
+        },
+        {
           "command": "climber.renameSession",
           "when": "view == climber.sessions && (viewItem == session || viewItem == archivedSession)",
           "group": "1_edit@1"
@@ -211,6 +240,14 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "climber.stopTimer",
+          "when": "false"
+        },
+        {
+          "command": "climber.refreshStatus",
+          "when": "false"
+        },
         {
           "command": "climber.renameSession",
           "when": "false"

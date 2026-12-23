@@ -11,7 +11,7 @@ import { VERSION } from "./version.js";
 export const ALLOWED_RPC = [
   "session/open", "session/prompt", "session/cancel", "session/setMode", "session/archive",
   "session/compact", "session/context", "session/status", "approval/respond",
-  "memory/get", "memory/set", "model/info", "session/setStatusInterval", "session/watchers", "watcher/cancel", "audit/list", "model/list", "model/switch", "model/test", "session/clear", "edit/undo", "session/rewindInfo", "session/rewind", "hooks/list", "session/setHostAccess", "climber/version", "session/restore", "session/rename", "session/thinking", "session/setThinking",
+  "memory/get", "memory/set", "model/info", "session/setStatusInterval", "session/watchers", "watcher/cancel", "audit/list", "model/list", "model/switch", "model/test", "session/clear", "edit/undo", "session/rewindInfo", "session/rewind", "hooks/list", "session/setHostAccess", "climber/version", "session/restore", "session/rename", "session/thinking", "session/setThinking", "timer/create", "status/overview",
 ] as const;
 
 /** Extension-handled webview messages. */

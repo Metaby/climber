@@ -24,7 +24,26 @@ export interface Watch {
   repeat?: boolean;
   /** Last observed state (file/process/url). */
   state?: string;
+  /**
+   * Status timer: every tick runs a short check whose result goes to the session's status panel,
+   * not the chat (skipped while the session works). Set by the agent or the user (/timer).
+   */
+  status?: boolean;
+  /** Status timer: stops at this time. */
+  until?: number;
+  /** Status timer: the row in the chat that shows its latest result. */
+  itemId?: string;
+  /** Status timer: checks run so far, and skipped because the session was busy. */
+  checks?: number;
+  skipped?: number;
+  /** Status timer: approvals the user gave to its checks (content keys), remembered for later checks. */
+  approved?: string[];
+  /** Who set it. */
+  by?: "agent" | "user";
 }
+
+/** Shortest interval of a repeating status timer (each check is a model call). */
+export const MIN_STATUS_EVERY_MS = 60_000;
 
 export type Probe = (w: Watch) => Promise<string>;
 
@@ -65,7 +84,9 @@ export class Watchers {
   private seq = 0;
   private readonly file: string;
 
-  constructor(dataDir: string, private readonly onFire: (w: Watch, detail: string) => void, private readonly probe: Probe = defaultProbe) {
+  constructor(dataDir: string, private readonly onFire: (w: Watch, detail: string) => void, private readonly probe: Probe = defaultProbe,
+    /** A status timer reached its end time (removed). */
+    private readonly onEnd: (w: Watch) => void = () => {}) {
     this.file = join(dataDir, "watchers.json");
     try { for (const w of JSON.parse(readFileSync(this.file, "utf8")) as Watch[]) this.watches.set(w.id, w); } catch { /* none yet */ }
   }
@@ -93,6 +114,11 @@ export class Watchers {
     this.save();
   }
 
+  get(id: string): Watch | undefined { return this.watches.get(id); }
+
+  /** Persist changes made to a watch (status timer counters, remembered approvals). */
+  update(w: Watch): void { if (this.watches.has(w.id)) { this.watches.set(w.id, w); this.save(); } }
+
   list(sessionId?: string): Watch[] { return [...this.watches.values()].filter((w) => !sessionId || w.sessionId === sessionId); }
 
   start(intervalMs = 3000): void {
@@ -110,6 +136,7 @@ export class Watchers {
       let changed = false;
       for (const w of [...this.watches.values()]) {
         if (w.kind === "timer") {
+          if (w.until && now >= w.until) { this.watches.delete(w.id); this.onEnd(w); changed = true; continue; }
           if (w.fireAt && now >= w.fireAt) {
             this.onFire(w, `timer: ${w.note}`);
             if (w.everyMs) w.fireAt = now + w.everyMs; else this.watches.delete(w.id);

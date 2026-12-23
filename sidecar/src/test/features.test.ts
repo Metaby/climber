@@ -547,6 +547,50 @@ test("allow all: nothing asks, except Climber's own settings and failed hooks", 
   assert.deepEqual(r.items.filter((i: any) => i.kind === "tool").map((i: any) => i.approvedBy ?? i.status), ["all", "all", "all", "denied"]);
 });
 
+test("status timer: checks go to the status panel, approvals are remembered, skipped while busy, DONE ends it", async () => {
+  let checks = 0;
+  const llm = new FnLlm((m) => {
+    const last = contentText(m[m.length - 1].content as any);
+    if (/Status check from your timer/.test(last)) { checks++; return { calls: [{ name: "run_shell", args: { command: "echo 62" } }] }; }
+    if (m[m.length - 1].role === "tool" && m.some((x) => /Status check from your timer/.test(contentText(x.content as any)))) {
+      return { content: checks >= 2 ? "DONE: download finished, 29.7 GB" : "Download: 62 % (18.4 of 29.7 GB)" };
+    }
+    return { content: "ok, downloading qwen5.gguf" };
+  });
+  let asked = 0;
+  const t = setup(llm, { answer: () => { asked++; return { approved: true }; } });
+  const id = await t.newSession();
+  await t.prompt(id, "download the model");
+  const before = ((await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any).session;
+  const { timer } = (await t.sidecar.handle(t.client, { method: "timer/create", params: { sessionId: id, everyMinutes: 0.1, forMinutes: 30, task: "check the download" } })) as any;
+  assert.equal(timer.everyMs, 60_000, "at least one minute");
+  const settle = async () => { for (let i = 0; i < 200 && (t.sidecar.agent as any).statusRuns.size; i++) await new Promise((r) => setTimeout(r, 10)); };
+  await t.sidecar.watchers.tick(Date.now() + 61_000); await settle();
+  let r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
+  assert.equal(r.panel.at(-1).text, "Download: 62 % (18.4 of 29.7 GB)");
+  const row = r.items.find((i: any) => i.name === "status_timer");
+  assert.match(row.summary, /62 %.*1 check/);
+  assert.equal(r.items.filter((i: any) => i.kind === "user").length, 1, "nothing added to the chat but the row");
+  assert.equal(asked, 1, "the first check's command asked");
+  // Busy chat: the tick is skipped, not queued.
+  (t.sidecar.agent as any).runs.set(id, { abort: new AbortController(), status: {} });
+  await t.sidecar.watchers.tick(Date.now() + 122_000); await settle();
+  (t.sidecar.agent as any).runs.delete(id);
+  assert.equal(t.sidecar.watchers.get(timer.id)!.skipped, 1);
+  // Next check: the same command runs without asking (remembered); DONE ends the timer.
+  await t.sidecar.watchers.tick(Date.now() + 183_000); await settle();
+  assert.equal(asked, 1, "approved before: not asked again");
+  r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
+  assert.equal(r.panel.at(-1).text, "download finished, 29.7 GB");
+  assert.equal(t.sidecar.watchers.get(timer.id), undefined, "DONE stopped the timer");
+  assert.equal(r.items.find((i: any) => i.name === "status_timer").timer.ended, "finished");
+  const ov = (await t.sidecar.handle(t.client, { method: "status/overview", params: {} })) as any;
+  assert.equal(ov.sessions[0].id, id);
+  assert.equal(ov.sessions[0].entries.at(-1).text, "download finished, 29.7 GB");
+  assert.equal(t.sidecar.store.all().filter((x) => x.parentId === id).length, 0, "check sessions are removed");
+  assert.equal(before.approvalMode, "manual");
+});
+
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {
   const t = setup(new FnLlm(() => ({ content: "hi" })));
   const second = mkdtempSync(join(tmpdir(), "climber-fws4-"));
