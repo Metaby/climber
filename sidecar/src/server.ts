@@ -6,7 +6,7 @@ import { encodeMessage, NdjsonDecoder } from "./ndjson.js";
 import { Agent, type SessionEvent, type SideModel } from "./agent.js";
 import { Approvals } from "./approvals.js";
 import { Journal, journalPath } from "./journal.js";
-import { meta, serialize, SessionStore, type Session } from "./sessions.js";
+import { meta, progressOf, serialize, SessionStore, type Session } from "./sessions.js";
 import type { Llm, ModelInfo } from "./llm.js";
 import { RelayClient } from "./relayClient.js";
 import { addMemory } from "./memory.js";
@@ -185,6 +185,18 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
     return [...m.values()];
   };
   const isOpen = (root: string) => openWorkspaces().some((w) => w === "*" || norm(w) === norm(root));
+
+  // Status entries saved before 2026-12-23 21:50 UTC took any percentage as progress ("humidity 87%"):
+  // recompute them with today's rule (only a leading percentage). Later entries keep theirs.
+  for (const s of store.all()) {
+    let changed = false;
+    for (const e of s.panel ?? []) {
+      if (e.progress === undefined || e.at >= Date.parse("2026-12-23T21:50:00Z")) continue;
+      const p = progressOf(e.text);
+      if (p !== e.progress) { if (p === undefined) delete e.progress; else e.progress = p; changed = true; }
+    }
+    if (changed) store.saveNow(s);
+  }
 
   const watchers = new Watchers(opts.dataDir,
     (w, detail) => { if (w.status) void agent.statusTick(w); else agent.wake(w.sessionId, `${detail}\nYour note: ${w.note}`); },
