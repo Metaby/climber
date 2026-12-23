@@ -10,6 +10,7 @@
 // - Static PWA files, /vapid and /pair/redeem are public (the token is the secret).
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { WebSocketServer } from "ws";
+import { VERSION } from "./version.js";
 import { pathToFileURL } from "node:url";
 import { readFileSync } from "node:fs";
 import { join, normalize, extname } from "node:path";
@@ -102,6 +103,7 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
   bridge.api = async (method, p) => {
     switch (method) {
       case "relay/key": return { key: sidecarKey };
+      case "relay/version": return { version: VERSION, protocol: PROTOCOL };
       case "sessions/register": store.upsertSession(String(p.id), String(p.workspaceId ?? ""), String(p.title ?? ""), String(p.workspaceRoot ?? "")); return { ok: true };
       case "history/put": store.putHistory(String(p.id), String(p.data), { title: String(p.title ?? ""), workspaceRoot: String(p.workspaceRoot ?? ""), archived: Boolean(p.archived) }); return { ok: true };
       case "history/list": return { sessions: store.listHistory() };
@@ -261,7 +263,7 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
         socket.close(4426, sp > PROTOCOL ? `update the relay (relay protocol ${PROTOCOL}, laptop ${sp})` : `update Climber in VS Code (laptop protocol ${sp}, relay needs ${MIN_PROTOCOL}+)`);
         return;
       }
-      socket.send(JSON.stringify({ type: "relay-hello", version: "0.3.0", protocol: PROTOCOL }));
+      socket.send(JSON.stringify({ type: "relay-hello", version: VERSION, protocol: PROTOCOL }));
       bridge.attachSidecar(socket, { id: url.searchParams.get("id") ?? undefined, host: url.searchParams.get("host") ?? undefined, protocol: sp });
       return;
     }

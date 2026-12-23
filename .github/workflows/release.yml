@@ -1,0 +1,40 @@
+name: Release
+
+# A tag vX.Y.Z (made by scripts/release.mjs) builds and tests that commit, packages the VS Code
+# extension and creates the GitHub Release with the CHANGELOG.md section as notes.
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Versions match the tag
+        run: node scripts/release.mjs check --tag "${{ github.ref_name }}"
+        shell: bash
+      - run: npm run build
+      - run: npm test
+      - name: No secrets or secret files in the tree
+        run: node scripts/check-public.mjs --tree HEAD
+      - name: Package the VS Code extension
+        working-directory: extension
+        run: npx --yes @vscode/vsce@3 package --no-dependencies -o "climber-vscode-${{ github.ref_name }}.vsix"
+        shell: bash
+      - name: Create the GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/release.mjs notes "${{ github.ref_name }}" > notes.md
+          gh release create "${{ github.ref_name }}" "extension/climber-vscode-${{ github.ref_name }}.vsix" \
+            --title "Climber ${{ github.ref_name }}" --notes-file notes.md --verify-tag

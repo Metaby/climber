@@ -13,6 +13,7 @@
 
   const ui = ClimberChat.create(document.getElementById("app"), {
     kind: "vscode",
+    hostInfo: { name: "VS Code extension", version: document.getElementById("app").dataset.extVersion || "?" },
     rpc: (method, params) => call("rpc", { method, params: params || {} }),
     createSession: () => call("create-session", {}),
     persist: (s) => vscode.setState(s),

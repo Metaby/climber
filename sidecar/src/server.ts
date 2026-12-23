@@ -234,8 +234,12 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
     const p = req.params ?? {};
     switch (req.method) {
       case "ping": return { pong: true, version: opts.version, build: opts.build, protocol: PROTOCOL };
+      case "climber/version": {
+        // Versions of the laptop side and the relay, for /version (compatibility itself is the protocol number).
+        const r = relay ? await relay.call<{ version: string; protocol: number }>("relay/version", {}).catch(() => null) : null;
+        return { sidecar: { version: opts.version, build: opts.build, protocol: PROTOCOL }, relay: r, relayConfigured: !!relay };
+      }
       case "initialize": {
-        if (typeof p.clientVersion === "string" && !p.clientVersion.startsWith("0.")) throw new Error(`unsupported client version ${p.clientVersion}`);
         // Protocol check (no number = protocol 2). A newer client is fine here: VS Code replaces an older sidecar by build.
         const cp = typeof p.protocol === "number" ? p.protocol : 2;
         if (cp < MIN_PROTOCOL) throw new Error(`Climber in VS Code is too old for this sidecar (protocol ${cp}, needs ${MIN_PROTOCOL}–${PROTOCOL}): update the Climber extension`);

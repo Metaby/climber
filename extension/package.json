@@ -19,7 +19,8 @@
     "prebuild": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
     "build": "tsc -p tsconfig.json && node scripts/bundle.mjs",
     "test": "node --test --test-timeout=60000 dist/test/*.test.js",
-    "install-local": "node scripts/install.mjs"
+    "install-local": "node scripts/install.mjs",
+    "package": "npx --yes @vscode/vsce@3 package --no-dependencies"
   },
   "activationEvents": [
     "onStartupFinished",

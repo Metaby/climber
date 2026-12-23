@@ -3,3 +3,5 @@ dist/
 *.log
 extension/media/chat-ui.js
 extension/media/chat.css
+extension/LICENSE
+extension/*.vsix

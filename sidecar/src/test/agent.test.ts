@@ -253,3 +253,11 @@ test("pipe protocol: initialize, session/new, prompt with streamed events", asyn
   sock.destroy();
   t.sidecar.server.close();
 });
+
+test("climber/version: sidecar version, build and protocol; no relay configured", async () => {
+  const t = setup([]);
+  const client = t.sidecar.addClient("test", () => {});
+  const v: any = await t.sidecar.handle(client, { method: "climber/version", params: {} });
+  assert.deepEqual(v, { sidecar: { version: "0.2.0", build: "test", protocol: 3 }, relay: null, relayConfigured: false });
+  t.sidecar.server.close();
+});

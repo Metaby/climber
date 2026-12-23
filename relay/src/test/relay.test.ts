@@ -125,3 +125,13 @@ test("gateway: proxies OpenAI-compatible calls to the active engine (streamed)",
   assert.match(await chat.text(), /"echo":"m"[\s\S]*\[DONE\]/);
   relay.close(); engine.close();
 });
+
+test("relay/version: the release version and protocol", async () => {
+  const { createRelayServer, defaultDeps } = await import("../index.js");
+  const { VERSION } = await import("../version.js");
+  const { PROTOCOL } = await import("../protocol.js");
+  const relay = createRelayServer(defaultDeps(":memory:", normalizeRelayConfig({})));
+  assert.deepEqual(await relay.bridge.api("relay/version", {}), { version: VERSION, protocol: PROTOCOL });
+  assert.match(VERSION, /^\d+\.\d+\.\d+$/);
+  relay.close();
+});

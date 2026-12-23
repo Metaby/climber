@@ -8,6 +8,8 @@
   const LOGO = '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M1.5 21 8.6 7.2l3.3 5.9 2.6-4.1L22.5 21z" fill="#7fb3d5"/><path d="M8.6 7.2 10.7 11 8.9 12.6 7.4 9.6z" fill="#d9e1ea"/><path d="M14.5 9l1.6 2.6-1.3 1-1.2-1.8z" fill="#d9e1ea"/></svg>';
   const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   const CHECK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+  /** Climber release version: set by scripts/release.mjs, the same in every part of the repo. */
+  const VERSION = "0.3.0";
   /** Slash commands, in the order the command list shows them. */
   const COMMANDS = [
     { name: "/clear", desc: "Archive this chat and start a fresh one in the same workspace." },
@@ -18,6 +20,7 @@
     { name: "/status", arg: "<minutes|off>", desc: "Ask for a status update every N minutes during long tasks." },
     { name: "/watchers", desc: "List this chat's timers and watchers." },
     { name: "/audit", desc: "Show the audit log kept on the workstation." },
+    { name: "/version", desc: "Show the version of each part of Climber and whether they match." },
     { name: "/id", desc: "Show this chat's session ID, ready to copy." },
     { name: "/auto", desc: "Auto approval: edits apply directly, the side model checks commands." },
     { name: "/host", desc: "Host access for this chat: the agent may work outside the workspace (asks first; again to turn off)." },
@@ -733,6 +736,23 @@
           localNotice(minutes ? `The agent will post a status update every ${minutes} min during long tasks.` : "Periodic status updates off.");
           return;
         }
+        case "/version": {
+          const rows = [["This chat view", VERSION]];
+          if (host.hostInfo) rows.push([host.hostInfo.name, host.hostInfo.version]);
+          let v = null;
+          try { v = await host.rpc("climber/version", {}); } catch (e) { rows.push(["Laptop (sidecar)", "unknown: " + String(e.message || e)]); }
+          if (v) {
+            rows.push(["Laptop (sidecar)", `${v.sidecar.version}  build ${v.sidecar.build}  protocol ${v.sidecar.protocol}`]);
+            rows.push(["Workstation relay", v.relay ? `${v.relay.version}  protocol ${v.relay.protocol}` : v.relayConfigured ? "not reachable" : "not configured"]);
+          }
+          const versions = [VERSION, host.hostInfo && host.hostInfo.version, v && v.sidecar.version, v && v.relay && v.relay.version].filter(Boolean);
+          const width = Math.max(...rows.map((x) => x[0].length));
+          const text = rows.map(([k, val]) => k.padEnd(width + 2) + val).join("\n") + "\n\n" +
+            (new Set(versions).size > 1 ? "The parts run different versions. Update the older ones (VS Code: install the extension and reload the window; device: reload the app)."
+              : `All parts run Climber ${VERSION}.`);
+          sheet("Versions", text, false);
+          return;
+        }
         case "/watchers": {
           if (!need()) return;
           const r = await host.rpc("session/watchers", { sessionId: sid });
@@ -758,7 +778,7 @@
       if (st.busy) { if (st.sessionId) host.rpc("session/cancel", { sessionId: st.sessionId }); return; }
       const text = input.value.trim();
       if (!text) return;
-      input.value = ""; autosize();
+      input.value = ""; autosize(); hideSuggest();
       if (text.startsWith("/")) { await slash(text).catch((e) => localNotice(String(e.message || e), "error")); return; }
       try {
         if (!st.sessionId) {
@@ -867,5 +887,5 @@
     return api;
   }
 
-  window.ClimberChat = { create, markdown, LOGO };
+  window.ClimberChat = { create, markdown, LOGO, VERSION };
 })();

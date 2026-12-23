@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 const ext = join(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = join(ext, "..");
 for (const f of ["chat-ui.js", "chat.css"]) copyFileSync(join(repo, "phone", f), join(ext, "media", f));
+copyFileSync(join(repo, "LICENSE"), join(ext, "LICENSE")); // shipped in the .vsix
 
 const src = join(repo, "sidecar", "dist");
 const out = join(ext, "dist", "sidecar");

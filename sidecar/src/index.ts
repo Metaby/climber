@@ -14,8 +14,9 @@ import { CONFIG_FILE, loadConfig } from "./config.js";
 import { modelAccess } from "./connect.js";
 import { setShell } from "./shell.js";
 import { PROTOCOL } from "./protocol.js";
+import { VERSION } from "./version.js";
 
-export const VERSION = "0.3.0";
+export { VERSION };
 export const PIPE = process.env.CLIMBER_PIPE ?? (process.platform === "win32" ? "\\\\.\\pipe\\climber-sidecar" : join(homedir(), ".climber", "sidecar.sock"));
 export const DATA_DIR = process.env.CLIMBER_DATA_DIR ?? join(homedir(), ".climber", "sidecar");
 const BUILD = process.env.CLIMBER_BUILD ?? "dev";

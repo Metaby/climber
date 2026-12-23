@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { SidecarClient, LOG_FILE, PROTOCOL } from "./client.js";
 import { chatHtml, newNonce, ALLOWED_RPC, ALLOWED_WEBVIEW_MESSAGES } from "./webview.js";
 import { PairingPanel } from "./pairing.js";
+import { VERSION } from "./version.js";
 
 const VIEW_TYPE = "climber.chat";
 let client: SidecarClient;
@@ -480,7 +481,7 @@ export function activate(context: vscode.ExtensionContext): void {
         catch (e) { vscode.window.showErrorMessage(`Climber: ${(e as Error).message}`); }
       }
     }),
-    vscode.workspace.onDidChangeWorkspaceFolders(() => { void client.call("initialize", { clientVersion: "0.3.0", protocol: PROTOCOL, kind: "vscode", workspaces: workspaceRoots() }).catch(() => {}); }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => { void client.call("initialize", { clientVersion: VERSION, protocol: PROTOCOL, kind: "vscode", workspaces: workspaceRoots() }).catch(() => {}); }),
     { dispose: () => client.dispose() },
   );
 

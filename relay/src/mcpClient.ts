@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { VERSION } from "./version.js";
 
 /**
  * Minimal MCP stdio client (JSON-RPC 2.0 over newline-delimited JSON).
@@ -30,7 +31,7 @@ export class McpStdioClient {
     this.initResult = await this.request("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
-      clientInfo: { name: "climber-relay", version: "0.1.0" },
+      clientInfo: { name: "climber-relay", version: VERSION },
     });
     this.notify("notifications/initialized", {});
     return this.initResult;

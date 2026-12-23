@@ -3,8 +3,10 @@
 //
 //   node scripts/check-public.mjs                 the HEAD tree + commits not yet on origin
 //   node scripts/check-public.mjs --tree <rev>    only the files of one commit (CI)
-//   node scripts/check-public.mjs --pre-push <remote> [--only-branches main]
-//                                                 git pre-push hook mode (refs on stdin)
+//   node scripts/check-public.mjs --pre-push <remote> [--only-branches main [--release-tags]]
+//                                                 git pre-push hook mode (refs on stdin); with
+//                                                 --release-tags, tags vX.Y.Z on an allowed
+//                                                 branch may go too
 //
 // Built-in rules find keys, tokens and secret files. Your own private words (domain, IPs, user
 // and host names) go in a blocklist outside the repository, one regular expression per line
@@ -114,6 +116,16 @@ if (args.includes("--tree")) {
     const [localRef, localSha, remoteRef, remoteSha] = line.split(" ");
     if (/^0+$/.test(localSha)) continue; // deleting a remote branch
     const branch = remoteRef.replace(/^refs\/heads\//, "");
+    if (args.includes("--release-tags") && /^refs\/tags\/v\d+\.\d+\.\d+$/.test(remoteRef)) {
+      // A release tag: its commit must already be on an allowed branch; its message is checked too.
+      const commit = git(["rev-parse", `${localSha}^{commit}`]).trim();
+      const onBranch = (only.length ? only : ["main"]).some((b) => spawnSync("git", ["merge-base", "--is-ancestor", commit, `refs/heads/${b}`]).status === 0);
+      if (!onBranch) { report(remoteRef, `release tag on a commit outside ${only.join(", ") || "main"}`); continue; }
+      if (git(["cat-file", "-t", localSha]).trim() === "tag") scanText(git(["cat-file", "tag", localSha]), `tag ${remoteRef.slice(10)}`, rules);
+      scanTree(commit, rules);
+      scanCommits([commit, "--not", `--remotes=${remote}`], rules);
+      continue;
+    }
     if (only.length && (!remoteRef.startsWith("refs/heads/") || !only.includes(branch))) {
       report(remoteRef, `only ${only.join(", ")} may be pushed to ${remote} (this was ${localRef})`);
       continue;

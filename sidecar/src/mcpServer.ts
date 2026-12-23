@@ -7,6 +7,7 @@ import { loadConfig } from "./config.js";
 import { modelAccess } from "./connect.js";
 import { RelayClient } from "./relayClient.js";
 import { setShell } from "./shell.js";
+import { VERSION } from "./version.js";
 import type { SessionEvent } from "./agent.js";
 
 /**
@@ -31,7 +32,7 @@ async function main(): Promise<void> {
   const relay = cfg.relay?.url ? new RelayClient(cfg.relay.url) : null;
   const access = modelAccess(cfg, join(homedir(), ".climber", "sidecar"), relay);
   const sidecar = createSidecar({
-    dataDir, version: "0.3.0", build: "mcp",
+    dataDir, version: VERSION, build: "mcp",
     getLlm: access.getLlm, sideModel: access.sideModel, models: access.models, relay,
     compactionPct: cfg.compactionThreshold, maxParallelSubagents: cfg.maxParallelSubagents,
   });

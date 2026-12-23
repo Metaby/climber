@@ -3,6 +3,7 @@ import { spawn, type SpawnOptions } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { VERSION } from "./version.js";
 
 export const PIPE = process.env.CLIMBER_PIPE || (process.platform === "win32" ? "\\\\.\\pipe\\climber-sidecar" : join(homedir(), ".climber", "sidecar.sock"));
 export const DATA_DIR = process.env.CLIMBER_DATA_DIR || join(homedir(), ".climber", "sidecar");
@@ -75,7 +76,7 @@ export class SidecarClient {
         for (let i = 0; i < 50 && !ok; i++) { await sleep(200); ok = await this.tryConnect(); }
         if (!ok) { this.restartFailures++; if (this.restartFailures >= 2) throw new Error(`the sidecar did not start (see ${LOG_FILE})`); continue; }
       }
-      const init = await this.call<any>("initialize", { clientVersion: "0.3.0", protocol: PROTOCOL, kind: "vscode", workspaces: this.cfg().workspaces });
+      const init = await this.call<any>("initialize", { clientVersion: VERSION, protocol: PROTOCOL, kind: "vscode", workspaces: this.cfg().workspaces });
       if (isOlder(init.build, want)) {
         // Never interrupt a working agent for an update: use the running sidecar and replace it
         // once no session is busy (a window opened mid-task would otherwise pause that task).

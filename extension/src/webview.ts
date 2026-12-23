@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { VERSION } from "./version.js";
 
 /**
  * Chat tab HTML: loads the shared chat UI (same files as the device PWA) plus a
@@ -10,7 +11,7 @@ import { randomBytes } from "node:crypto";
 export const ALLOWED_RPC = [
   "session/open", "session/prompt", "session/cancel", "session/setMode", "session/archive",
   "session/compact", "session/context", "session/status", "approval/respond",
-  "memory/get", "memory/set", "model/info", "session/setStatusInterval", "session/watchers", "watcher/cancel", "audit/list", "model/list", "model/switch", "model/test", "session/clear", "edit/undo", "session/setHostAccess",
+  "memory/get", "memory/set", "model/info", "session/setStatusInterval", "session/watchers", "watcher/cancel", "audit/list", "model/list", "model/switch", "model/test", "session/clear", "edit/undo", "session/setHostAccess", "climber/version",
 ] as const;
 
 /** Extension-handled webview messages. */
@@ -22,7 +23,7 @@ export function chatHtml(opts: { nonce: string; cspSource: string; cssUri: strin
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src ${cspSource} data:; font-src ${cspSource};">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${opts.cssUri}">
-</head><body><div id="app" style="display:flex;flex-direction:column;height:100vh"></div>
+</head><body><div id="app" data-ext-version="${VERSION}" style="display:flex;flex-direction:column;height:100vh"></div>
 <script nonce="${nonce}" src="${opts.uiUri}"></script>
 <script nonce="${nonce}" src="${opts.hostUri}"></script>
 </body></html>`;

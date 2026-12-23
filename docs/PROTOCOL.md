@@ -53,6 +53,7 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | Method | Params | Result / notes |
 |---|---|---|
 | `ping` | | `{pong, version, build, protocol}` |
+| `climber/version` | | `{sidecar: {version, build, protocol}, relay: {version, protocol} \| null, relayConfigured}` |
 | `initialize` | see above | |
 | `sidecar/shutdown` | | editor only; pauses running turns and exits |
 | `workspaces/list` | | folders the device may use |
@@ -118,7 +119,7 @@ dropped). JSON messages:
   `forward-result {requestId, result | error}`); `api-result {requestId, result | error}`;
   `model-switched {name}`.
 - sidecar → relay: `event {sessionId, event}` (broadcast to devices; approvals and questions
-  trigger Web Push); `api {requestId, method, params}` for relay services: `relay/key`,
+  trigger Web Push); `api {requestId, method, params}` for relay services: `relay/key`, `relay/version`,
   `sessions/register`, `history/put|list|get|delete`, `memory/get|set`, `journal/append`,
   `audit/append|list`, `mcp/tools|call`, `models/list|switch`, `pair/issue`, `devices/list|revoke`,
   `push/send`. On the LAN the same calls work as `POST /api {method, params}`.

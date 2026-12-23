@@ -21,5 +21,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+      - name: One version everywhere
+        run: node scripts/release.mjs check
       - name: No secrets or secret files in the tree
         run: node scripts/check-public.mjs --tree HEAD

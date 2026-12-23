@@ -20,4 +20,22 @@ node scripts/check-public.mjs     # no keys, tokens or secret files in what you 
   #!/bin/sh
   exec node "$(git rev-parse --show-toplevel)/scripts/check-public.mjs" --pre-push "$1"
   ```
+
+  Add `--only-branches main --release-tags` to let only `main` and release tags `vX.Y.Z` on it go out.
 - The wire protocol is described in `docs/PROTOCOL.md`; open items are in `docs/GAPS.md`.
+
+## Versions and releases
+
+The whole repository has one version ([SemVer](https://semver.org/); before 1.0 a minor version
+may change behaviour or the protocol). `npm test` checks that every place holding it agrees;
+never edit the numbers by hand.
+
+- Pushes to `main` are not releases. A release is a tag `vX.Y.Z`, made by
+  `node scripts/release.mjs <patch|minor|major>` on a clean `main`: it raises the version
+  everywhere, adds a `CHANGELOG.md` section from the commit subjects since the last tag (try
+  `--dry-run` first), commits `Release vX.Y.Z` and tags it. It pushes nothing.
+- `git push origin main vX.Y.Z` then lets CI (`.github/workflows/release.yml`) build and test the
+  tag, package the extension (`climber-vscode-vX.Y.Z.vsix`) and create the GitHub Release.
+- Separate from the version: the protocol number (`docs/PROTOCOL.md`) decides which parts can talk
+  to each other, and the sidecar build ID (`<time>-<hash>`) tells builds apart between releases.
+  `/version` shows all of them.

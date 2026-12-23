@@ -25,6 +25,10 @@ VS Code ──pipe── sidecar (laptop) ──dials out──▶ relay (your m
 
 ## Install
 
+Each [release](https://github.com/Metaby/climber/releases) has the VS Code extension as a `.vsix`
+(`code --install-extension climber-vscode-vX.Y.Z.vsix`); the relay and device app run from a
+checkout of the same tag. From source:
+
 ```bash
 git clone https://github.com/Metaby/climber && cd climber
 npm install
@@ -98,14 +102,20 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
 
 ## Slash commands
 
-`/clear` `/compact` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/audit` `/id` `/auto` `/host` `/manual`
-— or tap the command hint under the input for the list with explanations.
+`/clear` `/compact` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/audit` `/version` `/id` `/auto` `/host` `/manual`
+— type `/` for suggestions with explanations, or tap the command hint under the input for the list.
 
 ## Repository
 
 `sidecar/` agent runtime · `extension/` VS Code extension · `relay/` relay server · `phone/` PWA and
 the chat UI shared with VS Code · `docs/` notes (`PROTOCOL.md`: the wire
 protocol, for other clients; `GAPS.md`: what is open).
+
+## Versions
+
+One version for the whole repository ([SemVer](https://semver.org/), see [CHANGELOG.md](CHANGELOG.md));
+`/version` shows what each part runs. Which parts can talk to each other is the separate protocol
+number (`docs/PROTOCOL.md`).
 
 ## Contributing
 
