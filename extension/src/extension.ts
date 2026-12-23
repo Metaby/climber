@@ -538,6 +538,13 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("climber.openChat", (sessionId?: string) => ChatPanel.create(typeof sessionId === "string" ? sessionId : null)),
     vscode.commands.registerCommand("climber.refreshSessions", () => sessionsView.refresh()),
     vscode.commands.registerCommand("climber.searchSessions", () => searchChats()),
+    vscode.commands.registerCommand("climber.renameSession", async (s: any) => {
+      if (!s?.id) return;
+      const title = await vscode.window.showInputBox({ title: "Rename chat", value: s.title, valueSelection: [0, String(s.title ?? "").length], validateInput: (v) => (v.trim() ? null : "The title cannot be empty") });
+      if (!title?.trim()) return;
+      await client.call("session/rename", { sessionId: s.id, title: title.trim().slice(0, 80) }).catch((e) => vscode.window.showErrorMessage(`Climber: ${(e as Error).message}`));
+      sessionsView.refresh();
+    }),
     vscode.commands.registerCommand("climber.archiveSession", async (s: any) => {
       if (!s?.id) return;
       await client.call("session/archive", { sessionId: s.id }).catch(() => {});

@@ -123,7 +123,7 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
 
 ## Slash commands
 
-`/clear` `/compact` `/rewind` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/hooks` `/audit` `/version` `/id` `/auto` `/host` `/manual`
+`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/hooks` `/audit` `/version` `/id` `/auto` `/host` `/manual`
 — type `/` for suggestions with explanations, or tap the command hint under the input for the list.
 
 ## Repository

@@ -80,6 +80,11 @@
         "icon": "$(archive)"
       },
       {
+        "command": "climber.renameSession",
+        "title": "Rename",
+        "icon": "$(edit)"
+      },
+      {
         "command": "climber.restartSidecar",
         "title": "Climber: Restart Sidecar"
       },
@@ -185,6 +190,11 @@
       ],
       "view/item/context": [
         {
+          "command": "climber.renameSession",
+          "when": "view == climber.sessions && (viewItem == session || viewItem == archivedSession)",
+          "group": "1_edit@1"
+        },
+        {
           "command": "climber.archiveSession",
           "when": "view == climber.sessions && viewItem == session",
           "group": "inline"
@@ -201,6 +211,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "climber.renameSession",
+          "when": "false"
+        },
         {
           "command": "climber.archiveSession",
           "when": "false"

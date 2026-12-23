@@ -183,6 +183,10 @@
     await rpc("session/archive", { sessionId: s.id });
     if (ui.sessionId === s.id) ui.open(null);
   }
+  async function renameChat(s) {
+    const title = (prompt("New title for this chat:", s.title) || "").trim();
+    if (title && title !== s.title) await rpc("session/rename", { sessionId: s.id, title: title.slice(0, 80) });
+  }
   async function restoreChat(s) {
     await rpc("session/restore", { sessionId: s.id });
     closeDrawer();
@@ -251,7 +255,7 @@
         const state = s.waiting === "approval" ? "● waiting for approval · " : s.waiting === "question" ? "? question for you · " : s.busy ? "● working · " : "";
         list.appendChild(item(s.title, state + when(s.updatedAtMs), (s.id === ui.sessionId ? "sel " : "") + (s.waiting ? "waiting" : s.busy ? "busy" : ""),
           () => { closeDrawer(); ui.open(s.id).catch((e) => ui.notice(String(e.message || e), "error")); },
-          [["Archive", "", () => archiveChat(s)], ["Delete", "danger", () => deleteChat(s)]]));
+          [["Rename", "", () => renameChat(s)], ["Archive", "", () => archiveChat(s)], ["Delete", "danger", () => deleteChat(s)]]));
       }
     }
     if (archived.sessions.length) {

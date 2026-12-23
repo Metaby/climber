@@ -13,6 +13,7 @@
   /** Slash commands, in the order the command list shows them. */
   const COMMANDS = [
     { name: "/clear", desc: "Archive this chat and start a fresh one in the same workspace." },
+    { name: "/rename", arg: "<title>", desc: "Give this chat a new title." },
     { name: "/compact", desc: "Summarize the conversation so far to free up context." },
     { name: "/rewind", desc: "Go back to before one of your messages: the chat and, if you want, the files." },
     { name: "/model", desc: "See the available models and switch to another one." },
@@ -864,6 +865,14 @@
           if (Number.isNaN(minutes)) { localNotice("Usage: /status 15  or  /status off", "warn"); return; }
           await host.rpc("session/setStatusInterval", { sessionId: sid, minutes });
           localNotice(minutes ? `The agent will post a status update every ${minutes} min during long tasks.` : "Periodic status updates off.");
+          return;
+        }
+        case "/rename": {
+          if (!need()) return;
+          const title = args.trim().replace(/^["']|["']$/g, "").slice(0, 80);
+          if (!title) { localNotice(`Usage: /rename New title  (now: "${(st.meta && st.meta.title) || ""}")`, "warn"); return; }
+          await host.rpc("session/rename", { sessionId: sid, title });
+          localNotice(`Renamed to "${title}".`);
           return;
         }
         case "/version": {
