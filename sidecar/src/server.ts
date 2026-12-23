@@ -1,0 +1,536 @@
+import { createServer, type Server, type Socket } from "node:net";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
+import { encodeMessage, NdjsonDecoder } from "./ndjson.js";
+import { Agent, type SessionEvent, type SideModel } from "./agent.js";
+import { Approvals } from "./approvals.js";
+import { Journal, journalPath } from "./journal.js";
+import { meta, serialize, SessionStore, type Session } from "./sessions.js";
+import type { Llm, ModelInfo } from "./llm.js";
+import { RelayClient } from "./relayClient.js";
+import { addMemory } from "./memory.js";
+import { buildSystemPrompt } from "./prompt.js";
+import { loadContext } from "./context.js";
+import { loadSkills } from "./skills.js";
+import { Watchers } from "./watchers.js";
+import { Snapshots } from "./snapshots.js";
+import { MIN_PROTOCOL, PROTOCOL } from "./protocol.js";
+
+export interface RpcRequest { id?: number | string; method: string; params?: Record<string, any>; }
+
+export type ClientKind = "vscode" | "relay" | "mcp" | "test";
+
+export interface Client {
+  id: string;
+  kind: ClientKind;
+  /** Session ids this client follows, or "all" (relay: phones see every session). */
+  subs: Set<string> | "all";
+  workspaces: Set<string>;
+  sendEvent: (sessionId: string, ev: SessionEvent) => void;
+  /** Messages outside any session (the model changed). */
+  notify?: (method: string, params: unknown) => void;
+}
+
+export interface SidecarOptions {
+  dataDir: string;
+  version: string;
+  build: string;
+  getLlm: (fresh?: boolean) => Promise<Llm | null>;
+  modelCandidates?: string[];
+  sideModel?: () => Promise<SideModel | null>;
+  /** Model list and switching (through the relay's gateway, or the configured direct endpoints). */
+  models?: { list: (fresh?: boolean) => Promise<unknown>; switchTo: (name: string) => Promise<{ ok: boolean; reason?: string }> };
+  /** Base URL for pairing links when the relay has no public URL. */
+  pairBaseUrl?: string;
+  /** Relay link (calls go over the dial-out socket when connected, else LAN HTTP). */
+  relay?: RelayClient | null;
+  /** Back-compat: create a relay link from this LAN URL. */
+  relayUrl?: string;
+  compactionPct?: number;
+  maxParallelSubagents?: number;
+  retryBaseMs?: number;
+  /** Called when the last VS Code window has gone (spec: sidecar exits after pausing). */
+  onIdle?: () => void;
+  /**
+   * Keep working with no VS Code window open (config "runWithoutVsCode", off by default):
+   * the sidecar stays up, turns keep running, and the phone may use every workspace a
+   * VS Code window has opened before, plus `workspaces`.
+   */
+  runWithoutEditor?: boolean;
+  /** Extra workspace folders the phone may use when running without VS Code. */
+  workspaces?: string[];
+  idleGraceMs?: number;
+  /** Delay before resuming interrupted turns after a VS Code window connects. */
+  resumeDelayMs?: number;
+  /** How often to look for a model change made outside Climber. */
+  modelCheckMs?: number;
+  /** Timers/watchers poll interval; null disables the poller (tests drive it by hand). */
+  watcherIntervalMs?: number | null;
+  /** Why the relay refused this sidecar (protocol mismatch), for the clients. */
+  relayProblem?: () => string | null;
+}
+
+export interface Sidecar {
+  server: Server;
+  store: SessionStore;
+  agent: Agent;
+  watchers: Watchers;
+  relay: RelayClient | null;
+  handle: (client: Client, req: RpcRequest) => Promise<unknown>;
+  addClient: (kind: ClientKind, sendEvent: Client["sendEvent"]) => Client;
+  removeClient: (client: Client) => void;
+  lastModel: () => ModelInfo | null;
+  /** Pull sessions from the relay mirror that are missing locally. */
+  syncFromRelay: () => Promise<number>;
+  shutdown: () => void;
+}
+
+const norm = (p: string) => resolve(p).toLowerCase();
+
+export function createSidecar(opts: SidecarOptions): Sidecar {
+  mkdirSync(opts.dataDir, { recursive: true });
+  const store = new SessionStore(opts.dataDir);
+  const relay = opts.relay ?? (opts.relayUrl ? new RelayClient(opts.relayUrl) : null);
+  const journal = new Journal(journalPath(opts.dataDir), relay
+    ? (entry) => { void relay.appendJournal(entry.sessionId, entry).catch(() => {}); }
+    : undefined);
+  const approvals = new Approvals();
+  const clients = new Set<Client>();
+  let clientSeq = 0;
+  let model: ModelInfo | null = null;
+  let everHadEditor = false;
+  let idleTimer: NodeJS.Timeout | null = null;
+
+  // History mirror on the workstation (spec: history lives on the relay), debounced per session.
+  const mirrorTimers = new Map<string, NodeJS.Timeout>();
+  if (relay) {
+    store.onSaved = (s) => {
+      if (mirrorTimers.has(s.id)) return;
+      mirrorTimers.set(s.id, setTimeout(() => {
+        mirrorTimers.delete(s.id);
+        if (!store.get(s.id)) return; // deleted in the meantime
+        void relay.call("history/put", { id: s.id, data: serialize(s), title: s.title, workspaceRoot: s.workspaceRoot, archived: s.archived }).catch(() => {});
+      }, 2000));
+    };
+  }
+
+  const localMemory = join(homedir(), ".climber", "memory.md");
+  const memory = {
+    async get(): Promise<string> {
+      if (relay) { try { return String((await relay.getMemory())?.content ?? ""); } catch { /* relay down: local copy */ } }
+      return existsSync(localMemory) ? readFileSync(localMemory, "utf8") : "";
+    },
+    async set(content: string): Promise<void> {
+      mkdirSync(join(homedir(), ".climber"), { recursive: true });
+      writeFileSync(localMemory, content);
+      if (relay) { try { await relay.setMemory(content); } catch { /* local copy kept */ } }
+    },
+    async add(note: string): Promise<void> { await memory.set(addMemory(await memory.get(), note)); },
+  };
+
+  const emit = (sessionId: string, ev: SessionEvent) => {
+    for (const c of clients) {
+      // Session list changes (new, renamed, archived, deleted) go to every client, so each
+      // window's session list and the phone's drawer update whoever made the change.
+      if (c.subs === "all" || c.subs.has(sessionId) || ev.type === "meta") {
+        try { c.sendEvent(sessionId, ev); } catch { /* client gone */ }
+      }
+    }
+  };
+
+  // Tell every window when the model changes, whoever switched it (Climber, the phone, the
+  // workstation's own panel); a periodic check notices switches made outside Climber.
+  let modelKey = "";
+  const getLlm = async (fresh?: boolean) => {
+    const llm = await opts.getLlm(fresh);
+    model = llm?.info ?? null;
+    const key = model ? `${model.baseUrl}|${model.id}` : "";
+    if (key !== modelKey) {
+      modelKey = key;
+      const info = model ? { ...model, headers: undefined } : null;
+      for (const c of clients) { try { c.notify?.("model", { model: info }); } catch { /* gone */ } }
+      agent?.noteModel(model);
+    }
+    return llm;
+  };
+  const modelCheck = setInterval(() => { if (clients.size) void getLlm(true).catch(() => null); }, opts.modelCheckMs ?? 30_000);
+  modelCheck.unref();
+
+  // Workspaces VS Code windows have opened, remembered for running without VS Code.
+  const knownFile = join(opts.dataDir, "workspaces.json");
+  const known = new Map<string, string>();
+  try { for (const w of JSON.parse(readFileSync(knownFile, "utf8"))) if (typeof w === "string") known.set(norm(w), w); } catch { /* none yet */ }
+  const remember = (ws: Iterable<string>) => {
+    let changed = false;
+    for (const w of ws) if (w !== "*" && !known.has(norm(w))) { known.set(norm(w), w); changed = true; }
+    if (changed) { try { writeFileSync(knownFile, JSON.stringify([...known.values()], null, 2)); } catch { /* best effort */ } }
+  };
+  const openWorkspaces = () => {
+    const m = new Map<string, string>();
+    for (const c of clients) if (c.kind === "vscode") for (const w of c.workspaces) m.set(w === "*" ? "*" : norm(w), w);
+    if (opts.runWithoutEditor) {
+      for (const w of [...known.values(), ...(opts.workspaces ?? [])]) if (!m.has(norm(w)) && existsSync(w)) m.set(norm(w), w);
+    }
+    return [...m.values()];
+  };
+  const isOpen = (root: string) => openWorkspaces().some((w) => w === "*" || norm(w) === norm(root));
+
+  const watchers = new Watchers(opts.dataDir, (w, detail) => agent.wake(w.sessionId, `${detail}\nYour note: ${w.note}`));
+  if (opts.watcherIntervalMs !== null) watchers.start(opts.watcherIntervalMs ?? 3000);
+
+  const snapshots = new Snapshots(join(opts.dataDir, "snapshots"));
+  const agent = new Agent({
+    store, approvals, journal, emit, memory, getLlm, relay, watchers, snapshots,
+    isWorkspaceOpen: isOpen,
+    sideModel: opts.sideModel, compactionPct: opts.compactionPct,
+    maxParallelSubagents: opts.maxParallelSubagents, retryBaseMs: opts.retryBaseMs,
+  });
+
+  const registerWithRelay = (s: Session) => {
+    if (relay) void relay.registerSession({ id: s.id, workspaceId: s.workspaceId, title: s.title, workspaceRoot: s.workspaceRoot }).catch(() => {});
+  };
+
+  const requireSession = (id: unknown): Session => {
+    const s = store.get(String(id ?? ""));
+    if (!s) throw new Error("unknown session");
+    return s;
+  };
+  const requireRelay = () => { if (!relay) throw new Error("the workstation relay is not configured"); return relay; };
+
+  /** Phone rules (spec): only sessions in workspaces with an open VS Code window (or any known one with runWithoutVsCode). */
+  const requireOpenForRemote = (client: Client, root: string) => {
+    if (client.kind === "relay" && !isOpen(root)) {
+      throw new Error(opts.runWithoutEditor ? "this workspace folder is not available on the laptop" : "this workspace is not open in VS Code on the laptop");
+    }
+  };
+  const vscodeOnly = (client: Client, what: string) => { if (client.kind === "relay") throw new Error(`${what} from VS Code`); };
+
+  /** One short request to the current model, outside any session (after a switch). */
+  async function quickTest(): Promise<{ model: string | null; test: { ok: boolean; reply?: string; seconds?: number; error?: string } }> {
+    const llm = await getLlm(true).catch(() => null);
+    if (!llm) return { model: null, test: { ok: false, error: "the new model does not answer" } };
+    const name = llm.info.label ?? llm.info.id;
+    const t0 = Date.now();
+    try {
+      const reply = await llm.complete([{ role: "user", content: "Connection test. Reply with exactly: OK" }], AbortSignal.timeout(120_000));
+      const text = reply.trim();
+      return { model: name, test: { ok: /\bok\b/i.test(text), reply: text.slice(0, 80), seconds: Math.round((Date.now() - t0) / 100) / 10 } };
+    } catch (e) {
+      return { model: name, test: { ok: false, error: e instanceof Error ? e.message : String(e) } };
+    }
+  }
+
+  async function handle(client: Client, req: RpcRequest): Promise<unknown> {
+    const p = req.params ?? {};
+    switch (req.method) {
+      case "ping": return { pong: true, version: opts.version, build: opts.build, protocol: PROTOCOL };
+      case "initialize": {
+        if (typeof p.clientVersion === "string" && !p.clientVersion.startsWith("0.")) throw new Error(`unsupported client version ${p.clientVersion}`);
+        // Protocol check (no number = protocol 2). A newer client is fine here: VS Code replaces an older sidecar by build.
+        const cp = typeof p.protocol === "number" ? p.protocol : 2;
+        if (cp < MIN_PROTOCOL) throw new Error(`Climber in VS Code is too old for this sidecar (protocol ${cp}, needs ${MIN_PROTOCOL}–${PROTOCOL}): update the Climber extension`);
+        if (p.kind === "vscode" || p.kind === "mcp" || p.kind === "test") client.kind = p.kind;
+        if (Array.isArray(p.workspaces)) {
+          // A window sends its full folder list (again when folders are added or removed).
+          const before = [...client.workspaces];
+          client.workspaces.clear();
+          for (const w of p.workspaces) if (typeof w === "string") client.workspaces.add(w);
+          if (client.kind === "vscode") pauseClosed(before.filter((w) => ![...client.workspaces].some((x) => norm(x) === norm(w))), "the folder was removed from VS Code");
+        }
+        if (client.kind === "vscode") {
+          everHadEditor = true;
+          remember(client.workspaces);
+          if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+          // Resume interrupted turns a moment later, and only if this window is still connected
+          // (an outdated sidecar is replaced right after the handshake and must not start them).
+          setTimeout(() => { if (clients.has(client)) agent.resumeInterrupted(); }, opts.resumeDelayMs ?? 2000);
+        }
+        return { version: opts.version, build: opts.build, protocol: PROTOCOL, model, relayProblem: opts.relayProblem?.() ?? null };
+      }
+      case "sidecar/shutdown": vscodeOnly(client, "the sidecar is restarted"); setTimeout(() => shutdown(), 50); return { ok: true };
+      case "workspaces/list": return { workspaces: openWorkspaces().filter((w) => w !== "*") };
+      case "model/info": {
+        const llm = await getLlm(true).catch(() => null);
+        const side = await opts.sideModel?.().catch(() => null);
+        const info = llm?.info ? { ...llm.info, headers: undefined } : null;
+        return { model: info, sideModel: side ? { id: side.id } : null, relay: relay?.connected ?? false };
+      }
+      case "model/list": {
+        if (!opts.models) throw new Error("no model list available");
+        return opts.models.list(Boolean(p.fresh));
+      }
+      case "model/switch": {
+        if (!opts.models) throw new Error("switching models is not available");
+        const working = store.all().filter((x) => agent.isBusy(x.id));
+        if (working.length) return { ok: false, reason: `an agent is working (${working.map((x) => x.title).join(", ")}); switch when it is idle` };
+        const r = await opts.models.switchTo(String(p.name ?? ""));
+        if (!r.ok) return r;
+        return { ...r, ...(await quickTest()) };
+      }
+      case "model/test": return quickTest();
+
+      case "session/list": {
+        const list = store.list({ workspaceRoot: p.workspaceRoot, includeArchived: Boolean(p.includeArchived), archivedOnly: Boolean(p.archivedOnly) });
+        return { sessions: list.map((m) => ({ ...m, busy: agent.isBusy(m.id), open: isOpen(m.workspaceRoot) })) };
+      }
+      case "session/new": {
+        const root = String(p.workspaceRoot ?? "");
+        if (!root) throw new Error("workspaceRoot is required");
+        requireOpenForRemote(client, root);
+        const s = store.create(root, String(p.workspaceId ?? root));
+        if (p.approvalMode === "auto") s.approvalMode = "auto";
+        if (client.subs !== "all") client.subs.add(s.id);
+        registerWithRelay(s);
+        emit(s.id, { type: "meta", session: meta(s) });
+        const ctx = loadContext(s.workspaceRoot, homedir());
+        return { session: meta(s), legacyFiles: ctx.workspace ? [] : ctx.legacyFiles };
+      }
+      case "session/open": {
+        const s = requireSession(p.sessionId);
+        if (client.subs !== "all") client.subs.add(s.id);
+        return {
+          session: meta(s), items: s.items, status: agent.status(s.id), panel: s.panel ?? [],
+          approvals: agent.pendingApprovals(s.id), workspaceOpen: isOpen(s.workspaceRoot),
+          watchers: watchers.list(s.id), queuedWakes: s.wakes?.length ?? 0,
+        };
+      }
+      case "session/close": {
+        if (client.subs !== "all") client.subs.delete(String(p.sessionId));
+        return { ok: true };
+      }
+      case "session/prompt": {
+        const s = requireSession(p.sessionId);
+        requireOpenForRemote(client, s.workspaceRoot);
+        if (s.archived) throw new Error("this session is archived; restore it from VS Code first");
+        const text = String(p.text ?? p.prompt ?? "").trim();
+        if (!text) throw new Error("empty prompt");
+        if (client.subs !== "all") client.subs.add(s.id);
+        s.running = undefined; // a new prompt supersedes an interrupted turn
+        const done = agent.prompt(s.id, text);
+        done.catch(() => {});
+        if (p.wait) return { text: await done };
+        return { ok: true };
+      }
+      case "session/cancel": {
+        const s = store.get(String(p.sessionId));
+        if (s) s.running = undefined;
+        return { ok: agent.cancel(String(p.sessionId)) };
+      }
+      case "session/status": {
+        const s = requireSession(p.sessionId);
+        return { session: meta(s), status: agent.status(s.id), panel: s.panel ?? [] };
+      }
+      case "session/setMode": {
+        const s = requireSession(p.sessionId);
+        s.approvalMode = p.mode === "auto" ? "auto" : "manual";
+        store.saveNow(s);
+        emit(s.id, { type: "meta", session: meta(s) });
+        return { session: meta(s) };
+      }
+      case "session/setHostAccess": {
+        // Per-session opt-in (spec): the clients confirm before turning it on.
+        const s = requireSession(p.sessionId);
+        requireOpenForRemote(client, s.workspaceRoot);
+        s.hostAccess = p.on === true ? true : undefined;
+        store.saveNow(s);
+        emit(s.id, { type: "meta", session: meta(s) });
+        if (relay) void relay.audit(s.hostAccess ? "host-access-on" : "host-access-off", `${s.id} (by ${client.kind === "relay" ? "phone" : client.kind})`).catch(() => {});
+        return { session: meta(s) };
+      }
+      case "session/setStatusInterval": {
+        // User-requested periodic status updates (G46): the user sets them directly (/status N).
+        const s = requireSession(p.sessionId);
+        const minutes = Math.max(0, Math.min(1440, Number(p.minutes) || 0));
+        s.statusIntervalMin = minutes || undefined;
+        store.saveNow(s);
+        emit(s.id, { type: "meta", session: meta(s) });
+        return { session: meta(s) };
+      }
+      case "session/rename": {
+        const s = requireSession(p.sessionId);
+        s.title = String(p.title ?? s.title).slice(0, 80); s.titled = true;
+        store.saveNow(s); registerWithRelay(s);
+        emit(s.id, { type: "meta", session: meta(s) });
+        return { session: meta(s) };
+      }
+      case "session/archive": {
+        const s = requireSession(p.sessionId);
+        agent.cancel(s.id);
+        s.running = undefined;
+        watchers.cancelSession(s.id);
+        s.archived = true; store.saveNow(s);
+        emit(s.id, { type: "meta", session: meta(s) });
+        return { ok: true };
+      }
+      case "session/clear": {
+        // /clear (spec): archive this session and start a fresh one in the same workspace.
+        const old = requireSession(p.sessionId);
+        requireOpenForRemote(client, old.workspaceRoot);
+        agent.cancel(old.id);
+        old.running = undefined;
+        watchers.cancelSession(old.id);
+        old.archived = true; store.saveNow(old);
+        emit(old.id, { type: "meta", session: meta(old) });
+        const s = store.create(old.workspaceRoot, old.workspaceId);
+        s.approvalMode = old.approvalMode;
+        if (client.subs !== "all") { client.subs.delete(old.id); client.subs.add(s.id); }
+        registerWithRelay(s);
+        emit(s.id, { type: "meta", session: meta(s) });
+        return { session: meta(s), archived: old.id };
+      }
+      case "session/delete": {
+        const s = requireSession(p.sessionId);
+        agent.cancel(s.id);
+        watchers.cancelSession(s.id);
+        for (const child of store.all().filter((x) => x.parentId === s.id)) store.remove(child.id);
+        emit(s.id, { type: "meta", session: { ...meta(s), deleted: true } as any });
+        store.remove(s.id);
+        snapshots.removeSession(s.id);
+        if (relay) void relay.call("history/delete", { id: s.id }).catch(() => {});
+        return { ok: true };
+      }
+      case "session/restore": {
+        vscodeOnly(client, "archived sessions are restored");
+        const s = requireSession(p.sessionId);
+        s.archived = false; store.saveNow(s);
+        emit(s.id, { type: "meta", session: meta(s) });
+        return { session: meta(s) };
+      }
+      case "edit/undo": {
+        const s = requireSession(p.sessionId);
+        requireOpenForRemote(client, s.workspaceRoot);
+        return agent.undo(s.id, String(p.itemId ?? ""));
+      }
+      case "session/compact": return { compacted: await agent.compactNow(String(p.sessionId)) };
+      case "session/context": {
+        const s = requireSession(p.sessionId);
+        const ctx = loadContext(s.workspaceRoot, homedir());
+        const prompt = buildSystemPrompt({
+          workspaceRoot: s.workspaceRoot, modelId: model?.id ?? "?", skills: loadSkills(s.workspaceRoot),
+          memory: await memory.get().catch(() => ""), summary: s.summary,
+        });
+        return {
+          files: [
+            ctx.user !== null ? "~/.climber/BELAY.md" : null,
+            ctx.workspace !== null ? "BELAY.md" : null,
+            ...ctx.climberFiles.map((f) => `.climber/${f.name}`),
+            ...(ctx.workspace ? [] : ctx.legacyFiles.map((f) => `${f} (legacy)`)),
+          ].filter(Boolean),
+          legacyFiles: ctx.legacyFiles, systemPrompt: prompt, summary: s.summary,
+        };
+      }
+      case "session/watchers": return { watchers: watchers.list(String(p.sessionId)) };
+      case "watcher/cancel": return { ok: watchers.cancel(String(p.id)) };
+
+      case "approval/respond": {
+        const by = client.kind === "relay" ? "phone" : client.kind;
+        return approvals.respond(String(p.id ?? req.id), Boolean(p.approved), p.contentHash, by, Array.isArray(p.hunks) ? p.hunks : undefined);
+      }
+
+      case "memory/get": return { content: await memory.get() };
+      case "memory/set": await memory.set(String(p.content ?? "")); return { ok: true };
+
+      // Workstation services. Pairing and devices are managed from VS Code only.
+      case "audit/list": return requireRelay().call("audit/list", { limit: p.limit ?? 300 });
+      case "pairing/issue": {
+        vscodeOnly(client, "pairing is started");
+        const r = await requireRelay().call<{ token: string; url: string | null; expiresAtMs: number }>("pair/issue", { name: p.name ?? "phone" });
+        if (!r.url && opts.pairBaseUrl) r.url = `${opts.pairBaseUrl.replace(/\/+$/, "")}/#pair=${r.token}`;
+        return r;
+      }
+      case "devices/list": vscodeOnly(client, "devices are managed"); return requireRelay().call("devices/list", {});
+      case "devices/revoke": vscodeOnly(client, "devices are managed"); return requireRelay().call("devices/revoke", { id: p.id });
+
+      default: throw new Error(`unknown method: ${req.method} (the laptop's sidecar may be older than this client: update Climber in VS Code)`);
+    }
+  }
+
+  function addClient(kind: ClientKind, sendEvent: Client["sendEvent"]): Client {
+    const c: Client = { id: `c${++clientSeq}`, kind, subs: kind === "relay" ? "all" : new Set(), workspaces: new Set(), sendEvent };
+    clients.add(c);
+    return c;
+  }
+
+  /** Pause running turns in workspaces no VS Code window has open any more (they resume on reopen). */
+  function pauseClosed(workspaces: string[], why: string): void {
+    if (opts.runWithoutEditor) return;
+    for (const w of workspaces) {
+      if (w === "*" || isOpen(w)) continue;
+      for (const m of store.list({ workspaceRoot: w })) agent.pause(m.id, why);
+    }
+  }
+
+  function removeClient(c: Client): void {
+    if (!clients.delete(c)) return;
+    if (c.kind !== "vscode") return;
+    if (opts.runWithoutEditor) return; // keep running: nothing is paused, the sidecar stays up
+    pauseClosed([...c.workspaces], "VS Code was closed");
+    const editors = [...clients].filter((x) => x.kind === "vscode").length;
+    if (editors === 0 && everHadEditor && opts.onIdle) {
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        if (![...clients].some((x) => x.kind === "vscode")) opts.onIdle!();
+      }, opts.idleGraceMs ?? 20_000);
+    }
+  }
+
+  async function syncFromRelay(): Promise<number> {
+    if (!relay) return 0;
+    const { sessions } = await relay.call<{ sessions: { id: string; workspace_root?: string }[] }>("history/list", {});
+    let n = 0;
+    for (const h of sessions) {
+      if (store.get(h.id)) continue;
+      // Only sessions of workspaces on this machine (other laptops mirror theirs too).
+      if (!(h as any).workspace_root || !existsSync((h as any).workspace_root)) continue;
+      const r = await relay.call<{ data: string | null }>("history/get", { id: h.id });
+      if (!r.data) continue;
+      try { store.adopt(JSON.parse(r.data)); n++; } catch { /* skip bad record */ }
+    }
+    return n;
+  }
+
+  const server = createServer((socket: Socket) => {
+    const decoder = new NdjsonDecoder();
+    const write = (obj: unknown) => { if (!socket.destroyed) socket.write(encodeMessage(obj)); };
+    const client = addClient("test", (sessionId, ev) => write({ method: "event", params: { sessionId, ...ev } }));
+    client.notify = (method, params) => write({ method, params });
+    socket.on("data", (chunk) => {
+      let msgs: unknown[];
+      try { msgs = decoder.push(chunk.toString("utf8")); } catch { return; }
+      for (const raw of msgs) {
+        const req = raw as RpcRequest;
+        handle(client, req).then(
+          (result) => { if (req.id !== undefined) write({ id: req.id, result }); },
+          (err) => { if (req.id !== undefined) write({ id: req.id, error: { message: err instanceof Error ? err.message : String(err) } }); },
+        );
+      }
+    });
+    socket.on("close", () => removeClient(client));
+    socket.on("error", () => removeClient(client));
+  });
+
+  // Running without VS Code: resume interrupted turns when the sidecar starts, too (no window may come).
+  if (opts.runWithoutEditor) {
+    const t = setTimeout(() => agent.resumeInterrupted(), Math.max(opts.resumeDelayMs ?? 5000, 0));
+    t.unref();
+  }
+
+  function shutdown(): void {
+    for (const s of store.all()) agent.pause(s.id, "the sidecar was restarted");
+    watchers.stop();
+    clearInterval(modelCheck);
+    store.flush();
+    opts.onIdle?.();
+  }
+
+  return { server, store, agent, watchers, relay, handle, addClient, removeClient, lastModel: () => model, syncFromRelay, shutdown };
+}
+
+export function listenOnPipe(sidecar: Sidecar, pipe: string): Promise<void> {
+  return new Promise((resolveP, reject) => {
+    sidecar.server.once("error", reject);
+    sidecar.server.listen(pipe, () => resolveP());
+  });
+}

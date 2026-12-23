@@ -1,0 +1,953 @@
+import { readFileSync, statSync } from "node:fs";
+import { extname } from "node:path";
+import { contentText, type ChatMessage, type ContentPart, type Llm, type StreamResult } from "./llm.js";
+import type { Journal } from "./journal.js";
+import { Approvals, type Decision, type PendingApproval } from "./approvals.js";
+import { meta, type Session, type SessionMeta, type SessionStore, type StatusEntry, type TranscriptItem } from "./sessions.js";
+import { prepareCall, toolSpecs, Workspace, type ApprovalInfo, type ExtraTool, type PreparedCall, type ToolHost, type ToolOutput } from "./tools.js";
+import { buildSystemPrompt } from "./prompt.js";
+import { loadSkills } from "./skills.js";
+import { assessCommand, shellKind } from "./shell.js";
+import type { Watchers, WatchKind } from "./watchers.js";
+import { captureWindow, classifyWindow, classifyWindowFull, listWindows } from "./screenshot.js";
+import type { RelayClient } from "./relayClient.js";
+import type { Snapshots } from "./snapshots.js";
+
+export interface SessionStatus {
+  busy: boolean;
+  phase: "idle" | "thinking" | "writing" | "tool" | "approval" | "compacting" | "waiting";
+  line: string;
+  ctx: { used: number; size: number; pct: number; threshold: number };
+  tokPerSec: number | null;
+  model: string | null;
+}
+
+export type SessionEvent =
+  | { type: "item"; item: TranscriptItem }
+  | { type: "delta"; id: string; field: "text" | "detail"; text: string }
+  | { type: "status"; status: SessionStatus }
+  | { type: "approval"; approval: PendingApproval }
+  | { type: "approval-done"; id: string; decision: Decision; by: string }
+  | { type: "meta"; session: SessionMeta }
+  | { type: "panel"; entries: StatusEntry[] }
+  | { type: "turn-end"; text: string; ok: boolean };
+
+export interface AgentDeps {
+  store: SessionStore;
+  approvals: Approvals;
+  journal: Journal;
+  /** Current model; `fresh` skips any discovery cache (after a failure). */
+  getLlm: (fresh?: boolean) => Promise<Llm | null>;
+  emit: (sessionId: string, ev: SessionEvent) => void;
+  memory: { get: () => Promise<string>; add: (note: string) => Promise<void> };
+  /** Side model (titles, auto approval), resolved per use: through the relay or direct. */
+  sideModel?: () => Promise<SideModel | null>;
+  compactionPct?: number;
+  maxToolRounds?: number;
+  /** Workstation relay: MCP tools and the audit log. */
+  relay?: RelayClient | null;
+  watchers?: Watchers;
+  isWorkspaceOpen?: (root: string) => boolean;
+  /** File snapshots before approved writes (Undo). */
+  snapshots?: Snapshots;
+  maxParallelSubagents?: number;
+  /** First retry delay when the workstation is unreachable (doubles, capped at 30 s). */
+  retryBaseMs?: number;
+}
+
+export interface SideModel { endpoint: string; id: string; timeoutMs: number; headers?: Record<string, string>; }
+
+const newId = (p: string) => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
+  const t = setTimeout(resolve, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
+});
+
+/** Network-level failures and engine restarts (retry); request errors are not retried. */
+export function isTransient(err: unknown): boolean {
+  const m = err instanceof Error ? `${err.name} ${err.message} ${String((err as any).cause?.code ?? "")}` : String(err);
+  return /fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR|socket|terminated|other side closed|model 50[234]|network/i.test(m);
+}
+
+interface Run { abort: AbortController; status: SessionStatus; }
+type TurnKind = "user" | "wake" | "resume" | "subagent";
+type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
+interface ToolRun { result: string; stop?: boolean; attach?: string }
+
+export class Agent {
+  private runs = new Map<string, Run>();
+  private workspaces = new Map<string, Workspace>();
+  private lastStatus = new Map<string, SessionStatus>();
+  private lastModel: { id: string; contextSize: number; vision: boolean; compactionPct?: number; maxParallelSubagents?: number } | null = null;
+  /** Subagent sessions: their events are folded into the parent's tool row. */
+  private redirect = new Map<string, (ev: SessionEvent) => void>();
+  private childItem = new Map<string, { parentId: string; itemId: string }>();
+  /** Background subagents running per parent session (subagentMode "continue"). */
+  private background = new Map<string, number>();
+  /** Subagents whose run was aborted (no report is delivered for them). */
+  private cancelledChildren = new Set<string>();
+  private mcpCache: { at: number; model: string; tools: any[]; instructions: string[] } | null = null;
+  /** PIDs started by run_shell (free screenshot targets). */
+
+  constructor(private readonly d: AgentDeps) {}
+
+  private emit(sessionId: string, ev: SessionEvent): void {
+    const r = this.redirect.get(sessionId);
+    if (r) r(ev); else this.d.emit(sessionId, ev);
+  }
+
+  private audit(kind: string, detail: string): void {
+    void this.d.relay?.audit(kind, detail).catch(() => {});
+  }
+
+  isBusy(sessionId: string): boolean { return this.runs.has(sessionId); }
+
+  /** The model changed (switch, or noticed by the periodic check): refresh idle sessions' status lines. */
+  noteModel(info: { id: string; label?: string; contextSize: number; vision: boolean; compactionPct?: number; maxParallelSubagents?: number } | null): void {
+    this.lastModel = info ? { id: info.label ?? info.id, contextSize: info.contextSize, vision: info.vision, compactionPct: info.compactionPct, maxParallelSubagents: info.maxParallelSubagents } : null;
+    for (const s of this.d.store.all()) {
+      if (!s.parentId && !s.archived && !this.runs.has(s.id)) this.emit(s.id, { type: "status", status: this.status(s.id) });
+    }
+  }
+
+  status(sessionId: string): SessionStatus {
+    const run = this.runs.get(sessionId);
+    if (run) return run.status;
+    const s = this.d.store.get(sessionId);
+    const prev = this.lastStatus.get(sessionId);
+    return {
+      busy: false, phase: "idle", line: "",
+      ctx: this.ctx(s?.contextTokens ?? 0),
+      tokPerSec: prev?.tokPerSec ?? null, model: this.lastModel?.id ?? null,
+    };
+  }
+
+  private threshold(): number { return this.lastModel?.compactionPct ?? this.d.compactionPct ?? 80; }
+
+  private ctx(used: number) {
+    const size = this.lastModel?.contextSize ?? 0;
+    return { used, size, pct: size ? Math.min(100, Math.round((used / size) * 100)) : 0, threshold: this.threshold() };
+  }
+
+  private ws(s: Session): Workspace {
+    let w = this.workspaces.get(s.id);
+    if (!w) {
+      w = new Workspace(s.workspaceRoot);
+      const snaps = this.d.snapshots;
+      if (snaps && !s.parentId) w.snapshots = { save: (full, before, after) => snaps.save(s.id, full, before, after) };
+      this.workspaces.set(s.id, w);
+    }
+    w.hostAccess = Boolean(s.hostAccess);
+    return w;
+  }
+
+  /** Undo an applied write: restore the file from its snapshot and tell the model next turn. */
+  undo(sessionId: string, itemId: string): { path: string } {
+    const s = this.d.store.get(sessionId);
+    if (!s) throw new Error("unknown session");
+    if (this.runs.has(sessionId)) throw new Error("the agent is working; wait for it to finish (or press Stop) before undoing");
+    const item = s.items.find((i) => i.id === itemId);
+    if (!item || item.kind !== "tool" || !item.undo) throw new Error("this change cannot be undone");
+    if (item.undone) throw new Error("this change was already undone");
+    if (!this.d.snapshots) throw new Error("undo is not available");
+    const r = this.d.snapshots.restore(s.id, item.undo);
+    const rel = this.ws(s).rel(r.path);
+    item.undone = true;
+    item.summary = `${item.summary} · undone`;
+    this.updateItem(s, item);
+    this.notice(s, r.deleted ? `Undone: ${rel} was removed again.` : `Undone: ${rel} is back to its content before this change.`);
+    s.pendingNotes = [...(s.pendingNotes ?? []), `[Climber: the user undid your change to ${rel}${r.deleted ? " (the file you created was removed)" : "; the file is back to its content before that change"}. Read it again before editing it.]`];
+    this.d.store.saveNow(s);
+    this.audit("undo", `${s.id}: ${rel}`);
+    return { path: rel };
+  }
+
+  cancel(sessionId: string): boolean {
+    const run = this.runs.get(sessionId);
+    let any = false;
+    // Subagents go with their parent, also those running in the background after its turn.
+    for (const [child, link] of this.childItem) {
+      if (link.parentId !== sessionId) continue;
+      this.runs.get(child)?.abort.abort();
+      this.d.approvals.cancelSession(child);
+      any = true;
+    }
+    if (!run) return any;
+    run.abort.abort();
+    this.d.approvals.cancelSession(sessionId);
+    return true;
+  }
+
+  /** Pause (spec: VS Code closed): stop the turn but keep it marked, so it resumes on reopen. */
+  pause(sessionId: string, reason: string): boolean {
+    const s = this.d.store.get(sessionId);
+    if (!s) return false;
+    if (!this.runs.has(sessionId)) return this.cancel(sessionId); // background subagents only
+    if (s.running) s.running.paused = reason;
+    this.d.store.saveNow(s);
+    return this.cancel(sessionId);
+  }
+
+  /** Start a turn. Resolves when it finishes; throws immediately if the session is busy. */
+  prompt(sessionId: string, text: string, kind: TurnKind = "user"): Promise<string> {
+    const s = this.d.store.get(sessionId);
+    if (!s) throw new Error("unknown session");
+    if (this.runs.has(sessionId)) throw new Error("the agent is still working on this session; wait or cancel");
+    const run: Run = {
+      abort: new AbortController(),
+      status: { busy: true, phase: "thinking", line: "thinking…", ctx: this.ctx(s.contextTokens), tokPerSec: null, model: this.lastModel?.id ?? null },
+    };
+    this.runs.set(sessionId, run);
+    return this.turn(s, text, run, kind).finally(() => {
+      this.runs.delete(sessionId);
+      this.lastStatus.set(sessionId, run.status);
+      if (s.running && !s.running.paused) s.running = undefined;
+      this.d.store.saveNow(s);
+      this.emit(s.id, { type: "status", status: this.status(s.id) });
+      setImmediate(() => this.deliverWakes(s.id));
+    });
+  }
+
+  // ---------------------------------------------------------------- wake-ups / resume
+
+  /** A timer or watcher fired: queue it and deliver as a new turn when possible. */
+  wake(sessionId: string, text: string): void {
+    const s = this.d.store.get(sessionId);
+    if (!s || s.archived) return;
+    (s.wakes ??= []).push(text);
+    this.d.store.saveNow(s);
+    this.deliverWakes(sessionId);
+  }
+
+  deliverWakes(sessionId: string): void {
+    const s = this.d.store.get(sessionId);
+    if (!s || !s.wakes?.length || this.runs.has(sessionId) || s.archived || s.running) return;
+    if (this.d.isWorkspaceOpen && !this.d.isWorkspaceOpen(s.workspaceRoot)) return;
+    const text = s.wakes.join("\n");
+    s.wakes = [];
+    void this.prompt(sessionId, text, "wake").catch(() => {});
+  }
+
+  /** Resume turns interrupted by a crash or a closed VS Code (call when workspaces open). */
+  resumeInterrupted(): string[] {
+    const resumed: string[] = [];
+    for (const s of this.d.store.all()) {
+      if (!s.running || s.parentId || s.archived || this.runs.has(s.id)) continue;
+      if (this.d.isWorkspaceOpen && !this.d.isWorkspaceOpen(s.workspaceRoot)) continue;
+      const why = s.running.paused ?? "the sidecar stopped unexpectedly";
+      const partial = this.interruptedTool(s.id);
+      s.running = undefined;
+      const text = `[Climber: your previous task was interrupted (${why}). Continue where you left off.` +
+        (partial ? ` The last tool call (${partial}) did not report a result: it may have run partially, so check its effects before repeating it.` : "") + "]";
+      resumed.push(s.id);
+      void this.prompt(s.id, text, "resume").catch(() => {});
+    }
+    for (const s of this.d.store.all()) this.deliverWakes(s.id);
+    return resumed;
+  }
+
+  /** From the journal: a checkpoint without a following tool result = interrupted tool. */
+  private interruptedTool(sessionId: string): string | null {
+    let last: string | null = null;
+    for (const e of this.d.journal.entries()) {
+      if (e.sessionId !== sessionId) continue;
+      if (e.type === "checkpoint") last = e.beforeTool;
+      else if (e.type === "tool") last = null;
+    }
+    return last;
+  }
+
+  // ---------------------------------------------------------------- items / status
+
+  private addItem(s: Session, item: TranscriptItem): TranscriptItem {
+    s.items.push(item);
+    this.d.store.save(s);
+    this.emit(s.id, { type: "item", item });
+    return item;
+  }
+
+  private updateItem(s: Session, item: TranscriptItem): void {
+    this.d.store.save(s);
+    this.emit(s.id, { type: "item", item });
+  }
+
+  private setStatus(s: Session, run: Run, patch: Partial<SessionStatus>): void {
+    Object.assign(run.status, patch);
+    this.emit(s.id, { type: "status", status: { ...run.status } });
+  }
+
+  private notice(s: Session, text: string, level: "info" | "warn" | "error" = "info"): void {
+    this.addItem(s, { id: newId("n"), kind: "notice", text, at: Date.now(), level });
+  }
+
+  /** Get the model, waiting (with backoff) while the workstation is unreachable. */
+  private async waitForLlm(s: Session, run: Run, signal: AbortSignal): Promise<Llm | null> {
+    let noticeShown = false;
+    for (let attempt = 0; !signal.aborted; attempt++) {
+      const llm = await this.d.getLlm(attempt > 0).catch(() => null);
+      if (llm) return llm;
+      const wait = Math.min(30_000, (this.d.retryBaseMs ?? 1000) * 2 ** attempt);
+      if (!noticeShown) { this.notice(s, "No model is answering on the workstation. Climber keeps retrying; start an engine in the panel or press Stop.", "warn"); noticeShown = true; }
+      this.setStatus(s, run, { phase: "waiting", line: `waiting for the workstation model — retrying in ${Math.round(wait / 1000)} s` });
+      await sleep(wait, signal);
+    }
+    return null;
+  }
+
+  // ---------------------------------------------------------------- the turn
+
+  private async turn(s: Session, prompt: string, run: Run, kind: TurnKind): Promise<string> {
+    const signal = run.abort.signal;
+    if (kind !== "subagent") { s.running = { startedAt: Date.now(), prompt: prompt.slice(0, 500) }; this.d.store.saveNow(s); }
+    const shown = kind === "wake" ? `⏰ ${prompt}` : kind === "resume" ? `↻ ${prompt}` : prompt;
+    // A user message answers a pending ask_user question (buttons or free text).
+    if (kind === "user" && s.pendingQuestion) {
+      const q = s.items.find((i) => i.id === s.pendingQuestion);
+      s.pendingQuestion = undefined;
+      if (q && q.kind === "question") { q.answer = prompt.slice(0, 500); this.updateItem(s, q); }
+    }
+    this.addItem(s, { id: newId("u"), kind: "user", text: shown, at: Date.now() });
+    const notes = kind !== "subagent" && s.pendingNotes?.length ? s.pendingNotes.join("\n") + "\n\n" : "";
+    if (notes) s.pendingNotes = undefined;
+    s.messages.push({ role: "user", content: notes + (kind === "wake" ? `[Notification from your timers/watchers or background subagents — not typed by the user]\n${prompt}` : prompt) });
+    this.emit(s.id, { type: "status", status: { ...run.status } });
+    // Title from the first request right away (in parallel), not after a possibly long first turn.
+    if (kind === "user") void this.maybeTitle(s, prompt);
+
+    let llm = await this.waitForLlm(s, run, signal);
+    let finalText = "";
+    let ok = true;
+    if (!llm) { this.notice(s, "Cancelled.", "warn"); this.emit(s.id, { type: "turn-end", text: "", ok: false }); return ""; }
+    this.lastModel = { id: llm.info.label ?? llm.info.id, contextSize: llm.info.contextSize, vision: llm.info.vision, compactionPct: llm.info.compactionPct, maxParallelSubagents: llm.info.maxParallelSubagents };
+    run.status.model = llm.info.id;
+    run.status.ctx = this.ctx(s.contextTokens);
+
+    const mcp = await this.mcpTools(llm.info.name ?? llm.info.id);
+    const host: ToolHost = {
+      ws: this.ws(s),
+      skills: loadSkills(s.workspaceRoot),
+      remember: (note) => this.d.memory.add(note),
+      extra: [...mcp.extras, ...this.sessionTools(s, run, () => llm!, kind)],
+    };
+    const tools = toolSpecs(host);
+    const maxRounds = this.d.maxToolRounds ?? 80;
+    const runStarted = Date.now();
+
+    try {
+      for (let round = 0; ; round++) {
+        if (signal.aborted) break;
+        if (round >= maxRounds) { this.notice(s, `Stopped after ${maxRounds} tool rounds. Send "continue" to go on.`, "warn"); break; }
+        await this.maybeCompact(s, llm, run, signal);
+
+        // User-requested periodic status updates (spec G46), injected into long turns.
+        if (s.statusIntervalMin && round > 0 && Date.now() - Math.max(s.lastStatusAt ?? 0, runStarted) >= s.statusIntervalMin * 60_000) {
+          s.lastStatusAt = Date.now();
+          s.messages.push({ role: "user", content: `[Periodic status update due (every ${s.statusIntervalMin} min, requested by the user): call update_status with a short, clean progress summary, then continue the task.]` });
+        }
+
+        const memory = await this.d.memory.get().catch(() => "");
+        const system = buildSystemPrompt({
+          workspaceRoot: s.workspaceRoot, modelId: llm.info.id, skills: host.skills, memory, summary: s.summary,
+          extra: [
+            ...mcp.instructions,
+            ...(s.hostAccess ? ["Host access is ON for this session (the user opted in): file tools accept absolute paths outside the workspace, and shell commands are not sandboxed (full environment, no workspace boundary). Still work inside the workspace unless the task needs more, and say so when you touch anything outside it."] : []),
+            ...(s.panel?.length ? [`Current status panel (written by you): ${s.panel[s.panel.length - 1].phase} — ${s.panel[s.panel.length - 1].text}`] : []),
+            ...(kind === "subagent" ? ["You are a subagent: do the task you were given and finish with a concise report for the agent that started you. You cannot ask the user questions."] : []),
+          ],
+        });
+        const messages: ChatMessage[] = [{ role: "system", content: system }, ...s.messages];
+
+        const res = await this.streamWithRetry(s, run, () => llm!, async () => { llm = (await this.d.getLlm(true)) ?? llm; }, messages, tools, signal);
+        s.contextTokens = res.promptTokens + res.completionTokens;
+        this.setStatus(s, run, { ctx: this.ctx(s.contextTokens), tokPerSec: res.tokPerSec ?? run.status.tokPerSec });
+
+        s.messages.push({ role: "assistant", content: res.content || null, ...(res.toolCalls.length ? { tool_calls: res.toolCalls } : {}) });
+        this.d.store.save(s);
+
+        if (!res.toolCalls.length) {
+          finalText = res.content;
+          if (!finalText.trim()) this.notice(s, res.finishReason === "length" ? "The model hit its output limit." : "The model returned an empty answer.", "warn");
+          break;
+        }
+
+        // Run the calls; consecutive spawn_subagent calls run in parallel (gateway limit).
+        const results: ToolRun[] = new Array(res.toolCalls.length);
+        const limit = Math.max(1, llm.info.maxParallelSubagents ?? this.d.maxParallelSubagents ?? 2);
+        for (let i = 0; i < res.toolCalls.length;) {
+          const call = res.toolCalls[i];
+          if (signal.aborted) { results[i++] = { result: "[cancelled by the user]" }; continue; }
+          if (call.function.name === "spawn_subagent") {
+            let j = i;
+            while (j < res.toolCalls.length && res.toolCalls[j].function.name === "spawn_subagent") j++;
+            for (let k = i; k < j; k += limit) {
+              const batch = res.toolCalls.slice(k, Math.min(j, k + limit));
+              const out = await Promise.all(batch.map((c) => this.runTool(s, run, host, c.function.name, c.function.arguments, signal)));
+              out.forEach((o, n) => { results[k + n] = o; });
+            }
+            i = j;
+          } else {
+            results[i] = await this.runTool(s, run, host, call.function.name, call.function.arguments, signal);
+            i++;
+          }
+        }
+        const images: string[] = [];
+        res.toolCalls.forEach((call, i) => {
+          s.messages.push({ role: "tool", tool_call_id: call.id, content: results[i].result });
+          if (results[i].attach) images.push(results[i].attach!);
+        });
+        if (images.length) {
+          s.messages.push({ role: "user", content: [{ type: "text", text: "[Screenshot(s) from the tool call above — not typed by the user]" }, ...images.map((url): ContentPart => ({ type: "image_url", image_url: { url } }))] });
+        }
+        this.d.store.save(s);
+        if (results.some((r) => r.stop)) break;
+      }
+    } catch (err) {
+      if (!signal.aborted) {
+        ok = false;
+        this.notice(s, `Model request failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      }
+    }
+    if (signal.aborted) {
+      ok = false;
+      this.notice(s, s.running?.paused ? `Paused: ${s.running.paused}. It continues when the workspace is open again.` : "Cancelled.", "warn");
+    }
+
+    this.emit(s.id, { type: "turn-end", text: finalText, ok });
+    return finalText;
+  }
+
+  /** One model call; network failures pause and retry with backoff (spec: workstation down). */
+  private async streamWithRetry(
+    s: Session, run: Run, llm: () => Llm, rediscover: () => Promise<void>,
+    messages: ChatMessage[], tools: ReturnType<typeof toolSpecs>, signal: AbortSignal,
+  ): Promise<StreamResult> {
+    for (let attempt = 0; ; attempt++) {
+      type TextItem = Extract<TranscriptItem, { kind: "thinking" | "assistant" }>;
+      const live: { thinking: TextItem | null; answer: TextItem | null } = { thinking: null, answer: null };
+      let reasoningTail = "";
+      const pending = { text: "", think: "" };
+      let flushTimer: NodeJS.Timeout | null = null;
+      const flush = () => {
+        flushTimer = null;
+        if (pending.think && live.thinking) { this.emit(s.id, { type: "delta", id: live.thinking.id, field: "text", text: pending.think }); pending.think = ""; }
+        if (pending.text && live.answer) { this.emit(s.id, { type: "delta", id: live.answer.id, field: "text", text: pending.text }); pending.text = ""; }
+        const line = run.status.phase === "thinking" ? reasoningTail.replace(/\s+/g, " ").trim().slice(-140) : run.status.line;
+        this.setStatus(s, run, { line });
+      };
+      const schedule = () => { if (!flushTimer) flushTimer = setTimeout(flush, 80); };
+      this.setStatus(s, run, { phase: "thinking", line: "thinking…" });
+      try {
+        const res = await llm().stream(messages, tools, {
+          onReasoning: (t) => {
+            if (!live.thinking) live.thinking = this.addItem(s, { id: newId("t"), kind: "thinking", text: "", at: Date.now() }) as TextItem;
+            live.thinking.text += t; pending.think += t;
+            reasoningTail = (reasoningTail + t).slice(-400);
+            schedule();
+          },
+          onContent: (t) => {
+            if (!live.answer) {
+              live.answer = this.addItem(s, { id: newId("a"), kind: "assistant", text: "", at: Date.now() }) as TextItem;
+              run.status.phase = "writing"; run.status.line = "writing…";
+            }
+            live.answer.text += t; pending.text += t;
+            schedule();
+          },
+          onToolCallStart: (name) => { run.status.phase = "tool"; run.status.line = `preparing ${name}…`; schedule(); },
+        }, signal);
+        if (flushTimer) { clearTimeout(flushTimer); flush(); }
+        if (live.thinking || live.answer) this.d.store.save(s);
+        return res;
+      } catch (err) {
+        if (flushTimer) { clearTimeout(flushTimer); flush(); }
+        if (signal.aborted || !isTransient(err)) throw err;
+        // Drop the half-streamed output of the failed attempt.
+        for (const it of [live.thinking, live.answer]) if (it) it.text += " [interrupted: connection lost]";
+        if (live.thinking || live.answer) { for (const it of [live.thinking, live.answer]) if (it) this.updateItem(s, it); }
+        const wait = Math.min(30_000, (this.d.retryBaseMs ?? 1000) * 2 ** attempt);
+        if (attempt === 0) this.notice(s, `Lost the connection to the workstation (${err instanceof Error ? err.message : err}). Retrying until it is back.`, "warn");
+        this.setStatus(s, run, { phase: "waiting", line: `workstation unreachable — retrying in ${Math.round(wait / 1000)} s` });
+        await sleep(wait, signal);
+        if (signal.aborted) throw err;
+        await rediscover();
+      }
+    }
+  }
+
+  private async runTool(s: Session, run: Run, host: ToolHost, name: string, rawArgs: string, signal: AbortSignal): Promise<ToolRun> {
+    const item: ToolItem = { id: newId("tool"), kind: "tool", at: Date.now(), name, title: name, status: "running", summary: "" };
+    let args: Record<string, any>;
+    try { args = rawArgs.trim() ? JSON.parse(rawArgs) : {}; }
+    catch (e) {
+      item.status = "error"; item.summary = "invalid arguments";
+      this.addItem(s, item);
+      return { result: `Error: the tool arguments were not valid JSON (${(e as Error).message}). Call the tool again with valid JSON.` };
+    }
+    item.title = toolTitle(name, args);
+    if (typeof args.command === "string") item.command = args.command;
+    if (typeof args.path === "string") item.path = args.path;
+    if (name === "spawn_subagent") item.subagent = { id: "", task: String(args.task ?? "") };
+    this.addItem(s, item);
+    this.setStatus(s, run, { phase: "tool", line: item.title });
+    this.d.journal.checkpoint(s.id, name);
+    (host as any).currentItem = item;
+
+    let prepared: PreparedCall;
+    try { prepared = await prepareCall(name, args, host); }
+    catch (e) {
+      const msg = (e as Error).message;
+      item.status = "error"; item.summary = msg;
+      this.updateItem(s, item);
+      this.d.journal.append({ type: "tool", sessionId: s.id, tool: name, ok: false, atMs: Date.now() });
+      return { result: `Error: ${msg}` };
+    }
+
+    let hunks: boolean[] | undefined;
+    if (prepared.approval) {
+      item.diff = prepared.approval.diff;
+      const answer = await this.approve(s, run, item, prepared.approval);
+      if (answer.decision !== "approved") {
+        item.status = "denied";
+        item.summary = answer.decision === "expired" ? "no answer within 5 minutes — task paused" : answer.decision === "cancelled" ? "cancelled" : "denied by the user";
+        this.updateItem(s, item);
+        this.d.journal.append({ type: "tool", sessionId: s.id, tool: name, ok: false, atMs: Date.now() });
+        if (answer.decision === "expired") {
+          this.notice(s, "An approval expired after 5 minutes, so the task is paused. Send a message to continue.", "warn");
+          return { result: "The approval request expired (no answer within 5 minutes). The task is paused.", stop: true };
+        }
+        return { result: "The user denied this action. Do not retry it; explain what you wanted to do or ask how to proceed." };
+      }
+      hunks = answer.hunks;
+    }
+
+    item.status = "running";
+    this.updateItem(s, item);
+    this.setStatus(s, run, { phase: "tool", line: item.title });
+    let out: ToolOutput & { attach?: string; image?: string };
+    try {
+      let pendingOut = "";
+      let t: NodeJS.Timeout | null = null;
+      out = await prepared.execute(signal, (chunk) => {
+        pendingOut += chunk;
+        if (!t) t = setTimeout(() => {
+          t = null;
+          this.emit(s.id, { type: "delta", id: item.id, field: "detail", text: pendingOut });
+          const last = pendingOut.trim().split(/\r?\n/).pop() ?? "";
+          if (last) this.setStatus(s, run, { line: `${item.title} · ${last.slice(0, 100)}` });
+          pendingOut = "";
+        }, 150);
+      }, { hunks });
+      if (t) clearTimeout(t);
+    } catch (e) {
+      out = { result: `Error: ${(e as Error).message}`, summary: (e as Error).message, isError: true };
+    }
+    item.status = out.isError ? "error" : "ok";
+    item.summary = out.summary;
+    if (out.detail !== undefined) item.detail = out.detail.length > 200_000 ? out.detail.slice(-200_000) : out.detail;
+    if (out.image) item.image = out.image;
+    if (out.snapshot) item.undo = out.snapshot;
+    this.updateItem(s, item);
+    this.d.journal.append({ type: "tool", sessionId: s.id, tool: name, ok: !out.isError, atMs: Date.now() });
+    if (!out.isError && (name === "write_file" || name === "edit_file")) this.audit("diff-applied", `${s.id}: ${out.summary}`);
+    if (name === "run_shell") this.audit("shell", `${s.id}: ${args.command} → ${out.summary}`);
+    return { result: out.result, attach: out.attach, stop: out.stop };
+  }
+
+  private async approve(s: Session, run: Run, item: ToolItem, info: ApprovalInfo): Promise<{ decision: Decision; hunks?: boolean[] }> {
+    if (s.approvalMode === "auto" && !info.forceManual?.length && info.kind !== "status") {
+      if (info.kind === "edit") { this.record(s, "approved", "auto-mode", info); return { decision: "approved" }; }
+      const side = info.kind === "shell" && info.command ? await this.d.sideModel?.().catch(() => null) : null;
+      if (side && info.command) {
+        this.setStatus(s, run, { phase: "approval", line: `checking command with the side model…` });
+        const verdict = await assessCommand(info.command, `${side.endpoint.replace(/\/$/, "")}/chat/completions`, side.timeoutMs, fetch, side.id, side.headers, { workspaceRoot: s.workspaceRoot, shell: shellKind() });
+        if (verdict === "approve") { this.record(s, "approved", "side-model", info); return { decision: "approved" }; }
+        info = { ...info, forceManual: [verdict === "deny" ? "the side model flagged this command" : "the side model was unsure"] };
+      }
+    }
+    item.status = "waiting";
+    this.updateItem(s, item);
+    const { approval, decision, decidedBy, hunks } = this.d.approvals.request(s.id, item.id, info);
+    this.setStatus(s, run, { phase: "approval", line: `waiting for approval: ${info.summary}` });
+    this.emit(s.id, { type: "approval", approval });
+    const d = await decision;
+    this.record(s, d, decidedBy(), info);
+    this.emit(s.id, { type: "approval-done", id: approval.id, decision: d, by: decidedBy() });
+    return { decision: d, hunks: hunks() };
+  }
+
+  private record(s: Session, d: Decision, by: string, info: ApprovalInfo): void {
+    const text = `approval ${d} by ${by}: ${info.summary}`;
+    this.d.journal.append({ type: "intent", sessionId: s.id, description: text, atMs: Date.now() });
+    this.audit(`approval-${d}`, `${s.id}: ${info.kind} ${info.summary} (by ${by})`);
+  }
+
+  /** Pending approvals of a session, including those of its subagents (shown on the subagent's row). */
+  pendingApprovals(sessionId: string): PendingApproval[] {
+    const own = this.d.approvals.forSession(sessionId);
+    const children = [...this.childItem.entries()].filter(([, l]) => l.parentId === sessionId)
+      .flatMap(([child, l]) => this.d.approvals.forSession(child).map((a) => ({ ...a, toolItemId: l.itemId, title: `Subagent: ${a.title}` })));
+    return [...own, ...children];
+  }
+
+  // ---------------------------------------------------------------- session tools
+
+  private async mcpTools(modelId: string): Promise<{ extras: ExtraTool[]; instructions: string[] }> {
+    const relay = this.d.relay;
+    if (!relay) return { extras: [], instructions: [] };
+    try {
+      if (!this.mcpCache || this.mcpCache.model !== modelId || Date.now() - this.mcpCache.at > 120_000) {
+        const r = await relay.call<{ tools: any[]; instructions: string[] }>("mcp/tools", { model: modelId }, 15_000);
+        this.mcpCache = { at: Date.now(), model: modelId, tools: r.tools ?? [], instructions: r.instructions ?? [] };
+      }
+    } catch { if (!this.mcpCache) return { extras: [], instructions: [] }; }
+    const extras = this.mcpCache.tools.map((t): ExtraTool => ({
+      spec: { type: "function", function: { name: t.name, description: t.description, parameters: t.inputSchema } },
+      prepare: (args) => {
+        const exec = async (): Promise<ToolOutput> => {
+          const r = await relay.call<{ text: string; isError?: boolean }>("mcp/call", { server: t.server, tool: t.tool, args }, 120_000);
+          const text = r.text.length > 30_000 ? r.text.slice(0, 30_000) + "\n… [truncated]" : r.text;
+          const first = r.text.split("\n").find((l) => l.trim()) ?? "";
+          return { result: text, summary: `${r.isError ? "error: " : ""}${first.slice(0, 100)}`, detail: text, isError: r.isError };
+        };
+        if (t.readOnly) return { execute: exec };
+        const argText = JSON.stringify(args);
+        return {
+          approval: { kind: "mcp", title: `Use ${t.name}`, summary: `${t.name} ${argText.slice(0, 100)}`, command: `${t.name} ${argText}`, detail: JSON.stringify(args, null, 2) },
+          execute: exec,
+        };
+      },
+    }));
+    return { extras, instructions: this.mcpCache.instructions };
+  }
+
+  private sessionTools(s: Session, run: Run, llm: () => Llm, kind: TurnKind): ExtraTool[] {
+    const tools: ExtraTool[] = [];
+    const fn = (name: string, description: string, properties: Record<string, unknown>, required: string[], prepare: ExtraTool["prepare"]): ExtraTool =>
+      ({ spec: { type: "function", function: { name, description, parameters: { type: "object", properties, required } } }, prepare });
+
+    // Clarifying questions (spec: questionnaire flows in VS Code and on the phone, with push).
+    if (kind !== "subagent") {
+      tools.push(fn("ask_user", "Ask the user a question when you need a decision or clarification you cannot get from the workspace — instead of guessing. Give `options` when there are a few clear choices (shown as buttons; the user can still type something else). Your turn ends after the question; the answer arrives as the next user message. Ask one question at a time.",
+        { question: { type: "string", description: "The question, short and self-contained" }, options: { type: "array", items: { type: "string" }, description: "Optional answer choices (2–6, short)" } }, ["question"],
+        (a) => ({ execute: async () => {
+          const text = String(a.question ?? "").trim().slice(0, 2000);
+          if (!text) throw new Error("question is empty");
+          const options = Array.isArray(a.options) ? a.options.map((o: unknown) => String(o).trim().slice(0, 120)).filter(Boolean).slice(0, 6) : [];
+          const item = this.addItem(s, { id: newId("q"), kind: "question", text, at: Date.now(), ...(options.length ? { options } : {}) });
+          s.pendingQuestion = item.id;
+          this.d.store.saveNow(s);
+          return { result: "The question is shown to the user. Your turn ends now; their answer arrives as the next user message.", summary: "waiting for your answer", stop: true };
+        } })));
+    }
+
+    // Status panel (separate from the transcript).
+    tools.push(fn("update_status", "Write the session's status panel (shown above the chat, separate from the transcript). Use it at meaningful progress or phase changes in long tasks, or when the user asks for status — not after every step.",
+      { phase: { type: "string", description: "Short phase name, e.g. \"benchmarking 3/8\"" }, text: { type: "string", description: "One or two sentences of clean progress status" } }, ["phase", "text"],
+      (a) => ({ execute: async () => {
+        const entry: StatusEntry = { at: Date.now(), phase: String(a.phase ?? "").slice(0, 80), text: String(a.text ?? "").slice(0, 1000) };
+        s.panel = [...(s.panel ?? []), entry].slice(-50);
+        s.lastStatusAt = entry.at;
+        this.d.store.save(s);
+        this.d.emit(s.parentId ?? s.id, { type: "panel", entries: s.panel });
+        return { result: "status panel updated", summary: `${entry.phase}: ${entry.text.slice(0, 80)}` };
+      } })));
+    if (kind !== "subagent") {
+      tools.push(fn("schedule_status_updates", "Propose periodic status updates for a long task (e.g. every 15 minutes). The user must confirm. 0 turns them off.",
+        { minutes: { type: "integer" } }, ["minutes"],
+        (a) => {
+          const minutes = Math.max(0, Math.min(1440, Number(a.minutes) || 0));
+          return {
+            approval: { kind: "status", title: minutes ? `Status update every ${minutes} min` : "Stop periodic status updates", summary: minutes ? `status update every ${minutes} min` : "no periodic status updates", command: `status-interval ${minutes}` },
+            execute: async () => {
+              s.statusIntervalMin = minutes || undefined;
+              this.d.store.saveNow(s);
+              this.d.emit(s.id, { type: "meta", session: meta(s) });
+              return { result: minutes ? `periodic status updates every ${minutes} min confirmed` : "periodic status updates off", summary: minutes ? `every ${minutes} min` : "off" };
+            },
+          };
+        }));
+    }
+
+    // Timers and watchers (notify only).
+    const watchers = this.d.watchers;
+    if (watchers && kind !== "subagent") {
+      tools.push(fn("set_timer", "Set a timer that wakes this session with your note after some minutes (notify only: any action still needs approval).",
+        { minutes: { type: "number" }, note: { type: "string", description: "What to do or check when it fires" }, repeat: { type: "boolean", description: "Fire again every `minutes`" } }, ["minutes", "note"],
+        (a) => ({ execute: async () => {
+          const ms = Math.max(0.1, Number(a.minutes) || 1) * 60_000;
+          const w = await watchers.add({ sessionId: s.id, kind: "timer", target: `${a.minutes} min`, note: String(a.note ?? ""), fireAt: Date.now() + ms, everyMs: a.repeat ? ms : undefined });
+          return { result: `timer ${w.id} set for ${a.minutes} min${a.repeat ? " (repeating)" : ""}`, summary: `timer ${w.id}: ${a.minutes} min` };
+        } })));
+      tools.push(fn("watch", "Watch a file (in the workspace), a process (name or PID) or a URL, and wake this session when it changes (file modified, process started/exited, URL status changed).",
+        { kind: { type: "string", enum: ["file", "process", "url"] }, target: { type: "string" }, note: { type: "string" }, repeat: { type: "boolean", description: "Keep watching after the first change" } }, ["kind", "target", "note"],
+        (a) => {
+          const k = String(a.kind) as WatchKind;
+          if (!["file", "process", "url"].includes(k)) throw new Error("kind must be file, process or url");
+          const target = k === "file" ? this.ws(s).resolve(String(a.target)) : String(a.target);
+          if (k === "url" && !/^https?:\/\//i.test(target)) throw new Error("url must start with http:// or https://");
+          return { execute: async () => {
+            const w = await watchers.add({ sessionId: s.id, kind: k, target, note: String(a.note ?? ""), repeat: Boolean(a.repeat) });
+            return { result: `watcher ${w.id} on ${k} ${target} (now: ${w.state})`, summary: `watching ${k} ${String(a.target)} (${w.state})` };
+          } };
+        }));
+      tools.push(fn("list_watchers", "List this session's timers and watchers.", {}, [],
+        () => ({ execute: async () => {
+          const list = watchers.list(s.id);
+          return { result: list.length ? list.map((w) => `${w.id}: ${w.kind} ${w.target}${w.fireAt ? ` at ${new Date(w.fireAt).toLocaleTimeString()}` : ""} — ${w.note}`).join("\n") : "none", summary: `${list.length} active` };
+        } })));
+      tools.push(fn("cancel_watcher", "Cancel a timer or watcher by id.", { id: { type: "string" } }, ["id"],
+        (a) => ({ execute: async () => {
+          const ok = watchers.cancel(String(a.id), s.id);
+          return { result: ok ? "cancelled" : "no such timer/watcher in this session", summary: ok ? `cancelled ${a.id}` : "not found", isError: !ok };
+        } })));
+    }
+
+    // Subagents (same sandbox and approvals; nested display).
+    if (kind !== "subagent") {
+      // The workstation decides per model whether the main agent waits for subagents (default) or continues.
+      const background = llm().info.subagentMode === "continue";
+      tools.push(fn("spawn_subagent", background
+        ? "Start a subagent with its own context for a well-defined subtask (research, a self-contained change, a review). It has the same tools and approval rules. It runs in the background: you continue right away, and its report arrives later as a notification message. Do not redo its task meanwhile, and avoid editing the same files."
+        : "Start a subagent with its own context for a well-defined subtask (research, a self-contained change, a review). It has the same tools and approval rules and returns a report. Several calls in one turn run in parallel.",
+        { task: { type: "string", description: "Complete, self-contained instructions" } }, ["task"],
+        (a) => ({ execute: async (signal) => {
+          const task = String(a.task ?? "");
+          if (!background) return this.runSubagent(s, run, task, signal);
+          const parentItem = this.spawnItem(s);
+          void this.backgroundSubagent(s, run, task, parentItem, Math.max(1, llm().info.maxParallelSubagents ?? this.d.maxParallelSubagents ?? 2));
+          return { result: "The subagent runs in the background; its report arrives later as a notification message. Continue with other work.", summary: "running in the background" };
+        } })));
+    }
+
+    // Show an image file from the workspace in the chat (and to the model, when it has vision).
+    if (kind !== "subagent") {
+      tools.push(fn("attach_image", "Show an image file (PNG, JPEG, GIF, WebP) in the chat, e.g. a screenshot you rendered with a headless browser or a generated chart. The user sees it in VS Code and on the phone; you see it too when the model has vision. Use this instead of opening the file in a window to capture it.",
+        { path: { type: "string", description: "Image file, relative to the workspace" }, caption: { type: "string", description: "Short caption shown with the image" } }, ["path"],
+        (a) => ({ execute: async () => {
+          const ws = this.ws(s);
+          const full = ws.resolve(String(a.path ?? ""));
+          const mime = ({ ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" } as Record<string, string>)[extname(full).toLowerCase()];
+          if (!mime) throw new Error("attach_image supports PNG, JPEG, GIF and WebP files");
+          const size = statSync(full).size;
+          if (size > 5 * 1024 * 1024) throw new Error(`the image is ${(size / 1048576).toFixed(1)} MB; scale it below 5 MB first`);
+          const dataUrl = `data:${mime};base64,${readFileSync(full).toString("base64")}`;
+          const rel = ws.rel(full);
+          const caption = typeof a.caption === "string" && a.caption.trim() ? a.caption.trim().slice(0, 200) : rel;
+          this.audit("image-attached", `${s.id}: ${rel}`);
+          const vision = llm().info.vision;
+          return {
+            result: `${rel} is shown to the user in the chat${vision ? "; the image follows" : " (you cannot see it: the current model has no vision)"}.`,
+            summary: `${caption} · ${Math.round(size / 1024)} KB`,
+            image: dataUrl,
+            ...(vision ? { attach: dataUrl } : {}),
+          };
+        } })));
+    }
+
+    // Screenshots (vision models only).
+    tools.push(fn("screenshot", "Capture a window and look at it. No approval for project windows: this workspace's VS Code window (the default), a program started from inside the workspace, and a browser showing a localhost page (put the page in the active tab first). Other windows need the user's approval. Screenshots are not kept unless store is true.",
+      { window: { type: "string", description: "Part of the window title; omit for this workspace's VS Code window" }, store: { type: "boolean", description: "Keep it in the chat (visible on the phone)" } }, [],
+      async (a) => {
+        if (!llm().info.vision) throw new Error(`the current model (${llm().info.id}) has no vision, so screenshots are blocked`);
+        if (process.platform !== "win32") throw new Error("screenshots are only supported on Windows");
+        const want = typeof a.window === "string" ? a.window.toLowerCase() : "";
+        const wins = await listWindows();
+        const w = want ? wins.find((x) => x.title.toLowerCase().includes(want)) : wins.find((x) => classifyWindow(x, s.workspaceRoot) === "vscode-workspace");
+        if (!w) throw new Error(want ? `no window title contains "${a.window}"; open windows: ${wins.map((x) => x.title).slice(0, 15).join(" | ")}` : "the VS Code window of this workspace was not found");
+        const kind = want ? await classifyWindowFull(w, s.workspaceRoot) : "vscode-workspace";
+        // The approval names this exact window (pid), and the capture takes that window.
+        const shoot = async (): Promise<ToolOutput & { attach: string; image?: string }> => {
+          const shot = await captureWindow(w.pid);
+          this.audit("screenshot", `${s.id}: ${w.title} [${kind}]${a.store ? " (stored)" : ""}`);
+          return { result: `captured "${w.title}" (${shot.width}x${shot.height}); the image follows`, summary: `${w.title} · ${shot.width}×${shot.height}${a.store ? " · stored" : " · not stored"}`, attach: shot.dataUrl, image: a.store ? shot.dataUrl : undefined };
+        };
+        if (kind !== "other") return { execute: shoot };
+        return {
+          approval: { kind: "screenshot", title: `Capture the window "${w.title}"`, summary: `screenshot of "${w.title}" (${w.process})${a.store ? " (kept in chat)" : ""}`, command: `screenshot pid ${w.pid} ${w.title}` },
+          execute: shoot,
+        };
+      }));
+    return tools;
+  }
+
+  /** The spawn_subagent row a new subagent attaches to (nested display). */
+  private spawnItem(parent: Session): ToolItem | undefined {
+    return [...parent.items].reverse().find((i) => i.kind === "tool" && i.name === "spawn_subagent" && i.status === "running" && !i.subagent?.id) as ToolItem | undefined;
+  }
+
+  /** subagentMode "continue": run after the tool returned, within the parallel limit; report via wake. */
+  private async backgroundSubagent(parent: Session, parentRun: Run, task: string, parentItem: ToolItem | undefined, limit: number): Promise<void> {
+    if (parentItem) parentItem.subagent = { id: "pending", task }; // claimed: the next spawn gets its own row
+    while ((this.background.get(parent.id) ?? 0) >= limit) await sleep(250);
+    this.background.set(parent.id, (this.background.get(parent.id) ?? 0) + 1);
+    const ctl = new AbortController();
+    try {
+      if (parentItem) parentItem.subagent = undefined;
+      const out = await this.runSubagent(parent, parentRun, task, ctl.signal, parentItem);
+      const cancelled = this.cancelledChildren.delete(out.childId ?? "");
+      if (parentItem) {
+        parentItem.status = cancelled ? "error" : "ok";
+        parentItem.summary = cancelled ? "cancelled" : out.summary;
+        if (out.detail) parentItem.detail = out.detail;
+        this.updateItem(parent, parentItem);
+      }
+      if (!cancelled) this.wake(parent.id, `Background subagent finished — task: ${task.split("\n")[0].slice(0, 200)}\n${out.result}`);
+    } catch (e) {
+      if (parentItem) { parentItem.status = "error"; parentItem.summary = `failed: ${(e as Error).message}`.slice(0, 160); this.updateItem(parent, parentItem); }
+    } finally {
+      this.background.set(parent.id, Math.max(0, (this.background.get(parent.id) ?? 1) - 1));
+    }
+  }
+
+  private async runSubagent(parent: Session, parentRun: Run, task: string, signal: AbortSignal, item?: ToolItem): Promise<ToolOutput & { childId?: string }> {
+    const parentItem = item ?? this.spawnItem(parent);
+    const child = this.d.store.create(parent.workspaceRoot, parent.workspaceId);
+    child.parentId = parent.id;
+    child.approvalMode = parent.approvalMode;
+    child.hostAccess = parent.hostAccess; // same sandbox as the parent (spec)
+    child.title = `subagent: ${task.slice(0, 50)}`;
+    child.titled = true;
+    if (parentItem) { parentItem.subagent = { id: child.id, task }; this.updateItem(parent, parentItem); }
+    const itemId = parentItem?.id ?? "";
+    this.childItem.set(child.id, { parentId: parent.id, itemId });
+    let log = "";
+    const append = (line: string) => {
+      log += line + "\n";
+      if (parentItem) { parentItem.detail = log; this.d.emit(parent.id, { type: "delta", id: itemId, field: "detail", text: line + "\n" }); }
+    };
+    this.redirect.set(child.id, (ev) => {
+      if (ev.type === "item" && ev.item.kind === "tool" && ["ok", "error", "denied"].includes(ev.item.status)) {
+        append(`${ev.item.status === "ok" ? "✓" : "✗"} ${ev.item.title} — ${ev.item.summary}`);
+      } else if (ev.type === "approval") {
+        if (parentItem) { parentItem.status = "waiting"; this.updateItem(parent, parentItem); }
+        this.d.emit(parent.id, { type: "approval", approval: { ...ev.approval, toolItemId: itemId, title: `Subagent: ${ev.approval.title}` } });
+      } else if (ev.type === "approval-done") {
+        if (parentItem) { parentItem.status = "running"; this.updateItem(parent, parentItem); }
+        this.d.emit(parent.id, ev);
+      } else if (ev.type === "status" && ev.status.busy) {
+        // Only while the parent's turn runs (a background subagent must not mark an idle parent busy).
+        if (this.runs.get(parent.id) === parentRun) this.setStatus(parent, parentRun, { line: `subagent: ${ev.status.line}`.slice(0, 160) });
+      } else if (ev.type === "panel") {
+        this.d.emit(parent.id, ev);
+      }
+    });
+    const childRun: Run = { abort: new AbortController(), status: { ...parentRun.status, line: "subagent starting…" } };
+    childRun.abort.signal.addEventListener("abort", () => this.cancelledChildren.add(child.id), { once: true });
+    const onAbort = () => childRun.abort.abort();
+    signal.addEventListener("abort", onAbort, { once: true });
+    this.runs.set(child.id, childRun);
+    try {
+      append(`▶ ${task.split("\n")[0].slice(0, 160)}`);
+      const text = await this.turn(child, task, childRun, "subagent");
+      if (!item) this.cancelledChildren.delete(child.id);
+      return {
+        childId: child.id,
+        result: text ? `Subagent report:\n${text}` : "The subagent finished without a report.",
+        summary: `done · ${(text.split("\n").find((l) => l.trim()) ?? "no report").slice(0, 90)}`,
+        detail: log + (text ? `\n${text}` : ""),
+      };
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+      this.runs.delete(child.id);
+      this.redirect.delete(child.id);
+      this.childItem.delete(child.id);
+      this.d.store.saveNow(child);
+    }
+  }
+
+  // ---------------------------------------------------------------- compaction / titles
+
+  /** Summarize older messages into the system prompt once usage crosses the threshold (or on /compact). */
+  async maybeCompact(s: Session, llm: Llm, run: Run | null, signal?: AbortSignal, force = false): Promise<boolean> {
+    const size = llm.info.contextSize;
+    const pct = llm.info.compactionPct ?? this.d.compactionPct ?? 80;
+    if (!force && (!size || s.contextTokens < (size * pct) / 100)) return false;
+    const msgs = s.messages;
+    let split = -1;
+    for (let i = msgs.length - 1; i > 0; i--) if (msgs[i].role === "user") { split = i; break; }
+    if (split <= 0) {
+      split = Math.max(1, msgs.length - 8);
+      while (split < msgs.length && msgs[split].role === "tool") split++;
+      if (split >= msgs.length) return false;
+    }
+    const older = msgs.slice(0, split);
+    if (!older.length) return false;
+    if (run) this.setStatus(s, run, { phase: "compacting", line: "compacting context…" });
+    const transcript = older.map((m) => {
+      if (m.role === "tool") return `[tool result] ${m.content.slice(0, 1500)}`;
+      if (m.role === "assistant") return `assistant: ${m.content ?? ""}${m.tool_calls ? `\n[called ${m.tool_calls.map((c) => `${c.function.name}(${c.function.arguments.slice(0, 300)})`).join(", ")}]` : ""}`;
+      return `${m.role}: ${contentText(m.content)}`;
+    }).join("\n");
+    const summary = await llm.complete([
+      { role: "system", content: "You compress coding-agent conversations. Write a dense summary that lets the agent continue: the user's goals and requests, decisions, files created or changed (with paths), commands run and their results, open problems and next steps. Use bullet points." },
+      { role: "user", content: `${s.summary ? `Earlier summary:\n${s.summary}\n\n` : ""}Conversation to summarize:\n${transcript.slice(-150_000)}` },
+    ], signal);
+    s.summary = summary.trim();
+    s.messages = msgs.slice(split);
+    if (s.messages[0]?.role !== "user") s.messages.unshift({ role: "user", content: "(Continue the task from the summary above.)" });
+    s.contextTokens = Math.round(s.contextTokens * 0.3);
+    this.notice(s, "Context compacted: older messages were summarized.", "info");
+    this.d.store.saveNow(s);
+    return true;
+  }
+
+  async compactNow(sessionId: string): Promise<boolean> {
+    const s = this.d.store.get(sessionId);
+    if (!s) throw new Error("unknown session");
+    if (this.runs.has(sessionId)) throw new Error("the agent is working; compact after the turn");
+    const llm = await this.d.getLlm();
+    if (!llm) throw new Error("no model available");
+    const done = await this.maybeCompact(s, llm, null, undefined, true);
+    this.emit(s.id, { type: "status", status: this.status(s.id) });
+    return done;
+  }
+
+  private async maybeTitle(s: Session, prompt: string): Promise<void> {
+    if (s.titled) return;
+    s.titled = true;
+    const side = await this.d.sideModel?.().catch(() => null);
+    if (!side) return;
+    try {
+      const res = await fetch(`${side.endpoint.replace(/\/$/, "")}/chat/completions`, {
+        method: "POST", headers: { "content-type": "application/json", ...side.headers },
+        body: JSON.stringify({
+          model: side.id, temperature: 0, max_tokens: 24,
+          messages: [{ role: "user", content: `Write a short title (2-5 words, no quotes, no punctuation at the end) for a coding chat that starts with this request:\n\n${prompt.slice(0, 2000)}` }],
+        }),
+        signal: AbortSignal.timeout(side.timeoutMs),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+      const title = String(data.choices?.[0]?.message?.content ?? "").split("\n")[0].trim().replace(/^["'#*\s]+|["'.*\s]+$/g, "").slice(0, 60);
+      if (title) {
+        s.title = title;
+        this.d.store.saveNow(s);
+        this.emit(s.id, { type: "meta", session: meta(s) });
+      }
+    } catch { /* placeholder title stays (spec: fail silently) */ }
+  }
+}
+
+function toolTitle(name: string, a: Record<string, any>): string {
+  switch (name) {
+    case "list_dir": return `List ${a.path || "."}`;
+    case "read_file": return `Read ${a.path ?? ""}`;
+    case "find_files": return `Find ${a.pattern ?? ""}`;
+    case "search": return `Search /${a.pattern ?? ""}/${a.glob ? ` in ${a.glob}` : ""}`;
+    case "write_file": return `Write ${a.path ?? ""}`;
+    case "edit_file": return `Edit ${a.path ?? ""}`;
+    case "run_shell": return `Run ${String(a.command ?? "").split("\n")[0].slice(0, 80)}`;
+    case "remember": return "Remember";
+    case "load_skill": return `Skill ${a.name ?? ""}`;
+    case "web_search": return `Web search: ${a.query ?? ""}`;
+    case "fetch_url": return `Fetch ${a.url ?? ""}`;
+    case "knowledge_search": return `Knowledge: ${a.query ?? ""}`;
+    case "knowledge_read_page": return `Knowledge page ${a.id ?? ""}`;
+    case "spawn_subagent": return `Subagent: ${String(a.task ?? "").split("\n")[0].slice(0, 70)}`;
+    case "update_status": return `Status: ${a.phase ?? ""}`;
+    case "schedule_status_updates": return `Status every ${a.minutes ?? "?"} min`;
+    case "set_timer": return `Timer ${a.minutes ?? "?"} min`;
+    case "watch": return `Watch ${a.kind ?? ""} ${a.target ?? ""}`;
+    case "screenshot": return `Screenshot ${a.window ?? "VS Code"}`;
+    default: return name;
+  }
+}

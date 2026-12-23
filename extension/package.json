@@ -1,0 +1,245 @@
+{
+  "name": "climber-vscode",
+  "displayName": "Climber",
+  "description": "Local-first coding agent on your own models, with approvals from VS Code or your phone.",
+  "version": "0.3.0",
+  "publisher": "climber",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/Metaby/climber" },
+  "private": true,
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Other"
+  ],
+  "main": "./dist/extension.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/bundle.mjs",
+    "test": "node --test --test-timeout=60000 dist/test/*.test.js",
+    "install-local": "node scripts/install.mjs"
+  },
+  "activationEvents": [
+    "onStartupFinished",
+    "onWebviewPanel:climber.chat"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "climber",
+          "title": "Climber",
+          "icon": "media/climber-activity.svg"
+        }
+      ]
+    },
+    "views": {
+      "climber": [
+        {
+          "id": "climber.sessions",
+          "name": "Sessions",
+          "icon": "media/climber-activity.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "climber.sessions",
+        "contents": "No Climber sessions in this workspace yet.\n[New Chat](command:climber.newChat)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "climber.newChat",
+        "title": "Climber: New Chat",
+        "icon": {
+          "light": "media/climber-light.svg",
+          "dark": "media/climber-dark.svg"
+        }
+      },
+      {
+        "command": "climber.openChat",
+        "title": "Climber: Open Chat"
+      },
+      {
+        "command": "climber.refreshSessions",
+        "title": "Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "climber.archiveSession",
+        "title": "Archive Session",
+        "icon": "$(archive)"
+      },
+      {
+        "command": "climber.restartSidecar",
+        "title": "Climber: Restart Sidecar"
+      },
+      {
+        "command": "climber.showLog",
+        "title": "Climber: Show Sidecar Log"
+      },
+      {
+        "command": "climber.pairPhone",
+        "title": "Climber: Pair Phone"
+      },
+      {
+        "command": "climber.showAudit",
+        "title": "Climber: Show Audit Log"
+      },
+      {
+        "command": "climber.restoreSession",
+        "title": "Restore Session",
+        "icon": "$(history)"
+      },
+      {
+        "command": "climber.reviewToggle",
+        "title": "Climber: Toggle Change"
+      },
+      {
+        "command": "climber.reviewApply",
+        "title": "Climber: Apply Proposed Changes",
+        "icon": "$(check)"
+      },
+      {
+        "command": "climber.reviewDeny",
+        "title": "Climber: Deny Proposed Changes",
+        "icon": "$(close)"
+      },
+      {
+        "command": "climber.reviewPick",
+        "title": "Climber: Review Changes",
+        "icon": "$(checklist)"
+      },
+      {
+        "command": "climber.openConfig",
+        "title": "Climber: Open Config"
+      },
+      {
+        "command": "climber.deleteSession",
+        "title": "Delete Session",
+        "icon": "$(trash)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "climber.newChat",
+          "group": "navigation@100"
+        },
+        {
+          "command": "climber.reviewPick",
+          "when": "resourceScheme == climber-proposed",
+          "group": "navigation@1"
+        },
+        {
+          "command": "climber.reviewApply",
+          "when": "resourceScheme == climber-proposed",
+          "group": "navigation@2"
+        },
+        {
+          "command": "climber.reviewDeny",
+          "when": "resourceScheme == climber-proposed",
+          "group": "navigation@3"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "climber.newChat",
+          "when": "view == climber.sessions",
+          "group": "navigation@1"
+        },
+        {
+          "command": "climber.refreshSessions",
+          "when": "view == climber.sessions",
+          "group": "navigation@2"
+        },
+        {
+          "command": "climber.pairPhone",
+          "when": "view == climber.sessions",
+          "group": "overflow@1"
+        },
+        {
+          "command": "climber.showAudit",
+          "when": "view == climber.sessions",
+          "group": "overflow@2"
+        },
+        {
+          "command": "climber.openConfig",
+          "when": "view == climber.sessions",
+          "group": "overflow@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "climber.archiveSession",
+          "when": "view == climber.sessions && viewItem == session",
+          "group": "inline"
+        },
+        {
+          "command": "climber.restoreSession",
+          "when": "view == climber.sessions && viewItem == archivedSession",
+          "group": "inline"
+        },
+        {
+          "command": "climber.deleteSession",
+          "when": "view == climber.sessions && (viewItem == session || viewItem == archivedSession)",
+          "group": "inline@9"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "climber.archiveSession",
+          "when": "false"
+        },
+        {
+          "command": "climber.refreshSessions",
+          "when": "false"
+        },
+        {
+          "command": "climber.restoreSession",
+          "when": "false"
+        },
+        {
+          "command": "climber.reviewToggle",
+          "when": "false"
+        },
+        {
+          "command": "climber.reviewApply",
+          "when": "resourceScheme == climber-proposed"
+        },
+        {
+          "command": "climber.reviewDeny",
+          "when": "resourceScheme == climber-proposed"
+        },
+        {
+          "command": "climber.reviewPick",
+          "when": "resourceScheme == climber-proposed"
+        },
+        {
+          "command": "climber.deleteSession",
+          "when": "false"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Climber",
+      "properties": {
+        "climber.configFile": {
+          "type": "string",
+          "default": "",
+          "description": "Climber's configuration file (models, relay, side model, shell). Empty: ~/.climber/config.json. Edit it with \"Climber: Open Config\"."
+        },
+        "climber.nodePath": {
+          "type": "string",
+          "default": "",
+          "description": "Node.js used to run the sidecar. Empty: node on PATH, else VS Code's own runtime."
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.90.0"
+  }
+}

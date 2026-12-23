@@ -1,0 +1,55 @@
+// Climber relay configuration (relay.config.json next to the relay, or the file in
+// CLIMBER_RELAY_CONFIG). JSON with comments. Restart the relay after changes.
+{
+  "port": 8787,
+  // Public HTTPS address of this relay (pairing links for phones; the laptop's fallback when
+  // it is away from the LAN). Put a reverse proxy with TLS in front. Optional.
+  "publicUrl": "https://climber.example.com",
+  "dataFile": "relay.db",
+
+  "models": {
+    // OpenAI-compatible engines as the relay reaches them (llama.cpp llama-server, vLLM,
+    // Ollama, LM Studio, a hosted API...). Climber lists those that answer and uses the
+    // first running one (or the one switched to). Per-model settings are optional.
+    "engines": [
+      { "name": "coder", "label": "Qwen3 Coder 30B", "baseUrl": "http://127.0.0.1:8080/v1",
+        "switch": "coder", "compactionPct": 80, "maxParallelSubagents": 2 },
+      { "name": "general", "label": "Gemma 3 27B", "baseUrl": "http://127.0.0.1:8081/v1",
+        "switch": "general", "vision": true }
+      // { "name": "hosted", "baseUrl": "https://api.example.com/v1", "apiKey": "..." }
+    ],
+
+    // How /model switches engines (optional; without it Climber only picks among running ones).
+    // HTTP form; placeholders: {name} {switch} {label}.
+    "switchHook": {
+      "url": "http://127.0.0.1:9000/switch",
+      "method": "POST",
+      "headers": {},
+      "body": { "model": "{switch}" },
+      "waitSeconds": 600
+    },
+    // Command form instead:
+    // "switchHook": { "type": "command", "command": ["/usr/local/bin/switch-model", "{name}"], "waitSeconds": 600 },
+
+    // Small model for session titles and auto approval of shell commands (optional).
+    "sideModel": { "baseUrl": "http://127.0.0.1:8090/v1", "model": "qwen3-4b" },
+
+    // Defaults for engines that don't set them. subagentMode: while subagents run, the main
+    // agent "wait"s for their reports (default) or "continue"s and gets each report later.
+    "defaults": { "compactionPct": 80, "maxParallelSubagents": 2, "subagentMode": "wait" }
+  },
+
+  // Tool servers the agent gets (read-only tools need no approval; others ask the user).
+  "mcp": [
+    // Built-in web search through a SearXNG instance (JSON format enabled).
+    { "id": "web", "type": "searxng", "url": "http://127.0.0.1:8888" },
+    // Built-in fetch_url: readable text of a web page.
+    { "id": "fetch", "type": "fetch" },
+    // Any MCP server as a process (stdio).
+    { "id": "docs", "type": "stdio", "command": "npx", "args": ["-y", "@example/docs-mcp"],
+      "prefix": "docs_", "readOnly": true },
+    // Any MCP server over Streamable HTTP; "models" limits it to some engines.
+    { "id": "tickets", "type": "http", "url": "http://127.0.0.1:7000/mcp",
+      "headers": { "authorization": "Bearer ..." }, "prefix": "tickets_", "models": ["coder"] }
+  ]
+}

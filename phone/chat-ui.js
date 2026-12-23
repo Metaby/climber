@@ -1,0 +1,796 @@
+/* Climber chat UI — one renderer for the VS Code chat tab and the phone PWA.
+ * Hosts provide a transport (`rpc`) and a few hooks; events from the sidecar
+ * are fed in with `ui.event(sessionId, ev)`. All model text is rendered with
+ * DOM nodes and textContent (no raw HTML). Exposes window.ClimberChat. */
+(function () {
+  "use strict";
+
+  const LOGO = '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><path d="M1.5 21 8.6 7.2l3.3 5.9 2.6-4.1L22.5 21z" fill="#7fb3d5"/><path d="M8.6 7.2 10.7 11 8.9 12.6 7.4 9.6z" fill="#d9e1ea"/><path d="M14.5 9l1.6 2.6-1.3 1-1.2-1.8z" fill="#d9e1ea"/></svg>';
+  const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+  const CHECK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+  /** Slash commands, in the order the command list shows them. */
+  const COMMANDS = [
+    { name: "/clear", desc: "Archive this chat and start a fresh one in the same workspace." },
+    { name: "/compact", desc: "Summarize the conversation so far to free up context." },
+    { name: "/model", desc: "See the available models and switch to another one." },
+    { name: "/belay", desc: "Show the instructions and context files the agent has loaded." },
+    { name: "/memory", desc: "View and edit the memory shared by all workspaces." },
+    { name: "/status", arg: "<minutes|off>", desc: "Ask for a status update every N minutes during long tasks." },
+    { name: "/watchers", desc: "List this chat's timers and watchers." },
+    { name: "/audit", desc: "Show the audit log kept on the workstation." },
+    { name: "/id", desc: "Show this chat's session ID, ready to copy." },
+    { name: "/auto", desc: "Auto approval: edits apply directly, the side model checks commands." },
+    { name: "/host", desc: "Host access for this chat: the agent may work outside the workspace (asks first; again to turn off)." },
+    { name: "/manual", desc: "Manual approval: every edit and command asks you first." },
+  ];
+
+  function h(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = text;
+    return n;
+  }
+
+  // ------------------------------------------------------------ markdown
+  function inline(text, parent) {
+    const re = /(`[^`\n]+`)|(\*\*[^*\n]+\*\*)|(__[^_\n]+__)|(\*[^*\s][^*\n]*\*)|(\[[^\]\n]+\]\((https?:\/\/[^)\s]+)\))|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      const t = m[0];
+      if (m[1]) parent.appendChild(h("code", null, t.slice(1, -1)));
+      else if (m[2] || m[3]) { const b = h("strong"); inline(t.slice(2, -2), b); parent.appendChild(b); }
+      else if (m[4]) { const i = h("em"); inline(t.slice(1, -1), i); parent.appendChild(i); }
+      else if (m[5]) { const a = h("a", null, t.slice(1, t.indexOf("]"))); a.href = m[6]; a.target = "_blank"; a.rel = "noopener"; parent.appendChild(a); }
+      else { const a = h("a", null, t); a.href = t; a.target = "_blank"; a.rel = "noopener"; parent.appendChild(a); }
+      last = m.index + t.length;
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+  }
+
+  function codeBlock(lang, code) {
+    const box = h("div", "c-pre");
+    if (lang) box.appendChild(h("div", "lang", lang));
+    const pre = h("pre"); pre.appendChild(h("code", null, code)); box.appendChild(pre);
+    const copy = h("button", "c-copy", "copy");
+    copy.onclick = () => { navigator.clipboard?.writeText(code).then(() => { copy.textContent = "copied"; setTimeout(() => (copy.textContent = "copy"), 1200); }); };
+    box.appendChild(copy);
+    return box;
+  }
+
+  function markdown(src) {
+    const frag = document.createDocumentFragment();
+    const lines = String(src).replace(/\r\n/g, "\n").split("\n");
+    let i = 0;
+    const isBlockStart = (l) => /^(\s*```|#{1,6}\s|\s*[-*+]\s|\s*\d+[.)]\s|>\s?|\s*\|.*\|\s*$|\s*(---|\*\*\*|___)\s*$)/.test(l);
+    while (i < lines.length) {
+      const line = lines[i];
+      const fence = /^\s*```\s*([\w+#.-]*)/.exec(line);
+      if (fence) {
+        const buf = []; i++;
+        while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) buf.push(lines[i++]);
+        i++;
+        frag.appendChild(codeBlock(fence[1], buf.join("\n")));
+        continue;
+      }
+      if (!line.trim()) { i++; continue; }
+      const hd = /^(#{1,6})\s+(.*)$/.exec(line);
+      if (hd) { const n = h("h" + Math.min(4, hd[1].length)); inline(hd[2], n); frag.appendChild(n); i++; continue; }
+      if (/^\s*(---|\*\*\*|___)\s*$/.test(line)) { frag.appendChild(h("hr")); i++; continue; }
+      if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+        const row = (l) => l.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+        const table = h("table"); const head = h("tr");
+        for (const c of row(line)) { const th = h("th"); inline(c, th); head.appendChild(th); }
+        table.appendChild(head); i += 2;
+        while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])) {
+          const tr = h("tr"); for (const c of row(lines[i])) { const td = h("td"); inline(c, td); tr.appendChild(td); }
+          table.appendChild(tr); i++;
+        }
+        frag.appendChild(table); continue;
+      }
+      if (/^>\s?/.test(line)) {
+        const q = h("blockquote"); const buf = [];
+        while (i < lines.length && /^>\s?/.test(lines[i])) buf.push(lines[i++].replace(/^>\s?/, ""));
+        q.appendChild(markdown(buf.join("\n"))); frag.appendChild(q); continue;
+      }
+      const li = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
+      if (li) {
+        const ordered = /\d/.test(li[2]);
+        const list = h(ordered ? "ol" : "ul");
+        if (ordered) list.start = parseInt(li[2], 10) || 1;
+        while (i < lines.length) {
+          const m = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(lines[i]);
+          if (!m) {
+            if (lines[i].trim() && /^\s{2,}/.test(lines[i]) && list.lastChild) { list.lastChild.appendChild(document.createTextNode(" ")); inline(lines[i].trim(), list.lastChild); i++; continue; }
+            break;
+          }
+          const item = h("li"); inline(m[3], item); list.appendChild(item); i++;
+        }
+        frag.appendChild(list); continue;
+      }
+      const buf = [line]; i++;
+      while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) buf.push(lines[i++]);
+      const p = h("p");
+      buf.forEach((l, k) => { if (k) p.appendChild(h("br")); inline(l, p); });
+      frag.appendChild(p);
+    }
+    return frag;
+  }
+
+  function diffView(lines) {
+    const box = h("div", "c-diff");
+    for (const l of lines || []) {
+      const row = h("div", l.t === "+" ? "add" : l.t === "-" ? "del" : l.t === "@" ? "hunk" : "", (l.t === "@" ? "" : l.t + " ") + l.s);
+      box.appendChild(row);
+    }
+    return box;
+  }
+
+  const fmtK = (n) => (n >= 1000 ? (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k" : String(n));
+
+  // ------------------------------------------------------------ UI
+  function create(root, host) {
+    root.textContent = "";
+    const header = h("div", "c-header");
+    // Logo + title form one tap target that opens the sessions (drawer on the phone, sidebar in VS Code).
+    const brand = h("button", "c-brand"); brand.title = "Sessions";
+    const logo = h("span", "c-logo"); logo.innerHTML = LOGO;
+    const title = h("span", "c-title", "Climber");
+    brand.append(logo, title);
+    const mode = h("button", "c-chip", "manual"); mode.title = "Approval mode: click to switch between manual and auto";
+    const conn = h("div", "c-conn"); const dot = h("span", "c-dot"); const connText = h("span", null, "connecting…"); conn.append(dot, connText);
+    const newBtn = h("button", "c-icon-btn", "+"); newBtn.title = "New session";
+    const hostChip = h("button", "c-chip host", "host"); hostChip.title = "Host access is on: the agent may work outside the workspace. Click to turn it off.";
+    hostChip.style.display = "none";
+    header.append(brand, hostChip, mode, conn, newBtn);
+    const panel = h("div", "c-panel");
+    panel.onclick = () => panel.classList.toggle("open");
+    const log = h("div", "c-log");
+    const status = h("div", "c-status"); const spin = h("span", "c-spin"); const line = h("span", "line", ""); const metaEl = h("span", "meta", "");
+    status.append(spin, line, metaEl);
+    const ctx = h("div", "c-ctx"); const ctxFill = h("div"); ctx.appendChild(ctxFill);
+    const composer = h("div", "c-composer");
+    const input = h("textarea", "c-input"); input.rows = 1; input.placeholder = "Message Climber…  (/ for commands)";
+    const send = h("button", "c-send", "Send");
+    composer.append(input, send);
+    const hint = h("button", "c-hint");
+    hint.title = "Show all commands";
+    hint.append(h("span", "k", "/"), h("span", null, COMMANDS.map((c) => c.name).join(" · ")));
+    root.append(header, panel, log, status, ctx, composer, hint);
+
+    const st = { sessionId: null, meta: null, items: new Map(), approvals: new Map(), hunkMask: new Map(), panel: [], busy: false, status: null, workspaceOpen: true, readOnly: false };
+    let renderQueued = new Set(), rafPending = false;
+
+    function empty() {
+      log.textContent = "";
+      const e = h("div", "c-empty"); e.innerHTML = LOGO.replace('width="24" height="24"', 'width="56" height="56"');
+      e.appendChild(h("div", null, host.kind === "phone" ? "Pick a session from the menu, or start one with +." : "Ask Climber to build, fix or explain something in this workspace."));
+      log.appendChild(e);
+    }
+    empty();
+
+    const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+    const scroll = (force) => { if (force || nearBottom()) requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; }); };
+
+    function setConnection(ok, text) { dot.classList.toggle("on", !!ok); connText.textContent = text || (ok ? "connected" : "offline"); }
+
+    function setPanel(entries) {
+      st.panel = entries || [];
+      panel.textContent = "";
+      const every = st.meta && st.meta.statusIntervalMin ? ` · update every ${st.meta.statusIntervalMin} min` : "";
+      if (!st.panel.length && !every) { panel.style.display = "none"; return; }
+      panel.style.display = "";
+      const last = st.panel[st.panel.length - 1];
+      const top = h("div", "top");
+      top.append(h("span", "ph", last ? last.phase : "status"), h("span", "tx", last ? last.text : "no status yet"), h("span", "at", (last ? new Date(last.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "") + every));
+      panel.appendChild(top);
+      const hist = h("div", "hist");
+      for (const e of st.panel.slice(0, -1).reverse()) {
+        const r = h("div", "row"); r.append(h("span", "at", new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), h("span", "ph", e.phase), h("span", "tx", e.text));
+        hist.appendChild(r);
+      }
+      panel.appendChild(hist);
+    }
+
+    function setMeta(m) {
+      st.meta = m;
+      title.textContent = m ? m.title : "Climber";
+      mode.textContent = m && m.approvalMode === "auto" ? "auto" : "manual";
+      mode.classList.toggle("auto", !!m && m.approvalMode === "auto");
+      hostChip.style.display = m && m.hostAccess ? "" : "none";
+      setPanel(st.panel);
+      host.onMeta && host.onMeta(m);
+    }
+
+    function setStatus(s) {
+      st.status = s;
+      st.busy = !!(s && s.busy);
+      spin.classList.toggle("on", st.busy);
+      line.textContent = st.busy ? (s.line || "working…") : (st.workspaceOpen === false ? "This workspace is not open in VS Code — open it there to continue." : "");
+      const parts = [];
+      if (s && s.tokPerSec) parts.push(`${Math.round(s.tokPerSec)} tok/s`);
+      if (s && s.ctx && s.ctx.size) parts.push(`${fmtK(s.ctx.used)} / ${fmtK(s.ctx.size)} ctx`);
+      if (s && s.model) parts.push(s.model);
+      metaEl.textContent = parts.join(" · ");
+      const pct = s && s.ctx ? s.ctx.pct : 0;
+      const thr = s && s.ctx ? s.ctx.threshold || 80 : 80;
+      ctxFill.style.width = Math.max(pct, pct > 0 ? 1 : 0) + "%";
+      ctxFill.style.background = pct >= thr ? "var(--danger)" : pct >= thr * 0.75 ? "var(--warn)" : "var(--ok)";
+      ctx.title = `context ${pct}% (compacts at ${thr}%)`;
+      send.textContent = st.busy ? "Stop" : "Send";
+      send.classList.toggle("stop", st.busy);
+    }
+
+    // ---- items
+    function renderItem(item) {
+      let entry = st.items.get(item.id);
+      if (!entry) {
+        if (log.querySelector(".c-empty")) log.textContent = "";
+        entry = { item, el: null };
+        st.items.set(item.id, entry);
+      } else entry.item = item;
+      const old = entry.el;
+      const el = build(entry);
+      if (old) {
+        if (old.classList.contains("open") && el.classList.contains("c-row")) el.classList.add("open");
+        old.replaceWith(el);
+      } else log.appendChild(el);
+      entry.el = el;
+    }
+
+    function build(entry) {
+      const it = entry.item;
+      if (it.kind === "user") return h("div", "c-user", it.text);
+      if (it.kind === "notice") return h("div", "c-notice " + (it.level || ""), it.text);
+      if (it.kind === "assistant") { const d = h("div", "c-assistant"); d.appendChild(markdown(it.text)); return d; }
+      if (it.kind === "thinking") {
+        const row = h("div", "c-row thinking");
+        const hd = h("div", "h"); hd.append(h("span", "glyph", "✻"), h("span", "ttl", st.busy && isLast(it.id) ? "Thinking…" : "Thought"), h("span", "sum", ""));
+        hd.onclick = () => row.classList.toggle("open");
+        const body = h("div", "body", it.text);
+        row.append(hd, body);
+        return row;
+      }
+      if (it.kind === "question") return questionCard(it);
+      if (it.kind === "tool" && it.name === "ask_user" && it.status !== "error") return h("div", "c-hidden");
+      if (it.kind === "tool") {
+        const row = h("div", "c-row " + it.status);
+        const glyph = { running: "●", waiting: "?", ok: "✓", error: "✗", denied: "⊘" }[it.status] || "•";
+        const hd = h("div", "h"); hd.append(h("span", "glyph", glyph), h("span", "ttl", it.title), h("span", "sum", it.summary || (it.status === "running" ? "running…" : it.status === "waiting" ? "waiting for approval" : "")));
+        if (it.undo && !it.undone && it.status === "ok" && !st.readOnly) {
+          const u = h("button", "c-undo", "Undo"); u.title = "Put the file back as it was before this change";
+          u.onclick = async (e) => {
+            e.stopPropagation(); u.disabled = true;
+            try { await host.rpc("edit/undo", { sessionId: st.sessionId, itemId: it.id }); }
+            catch (err) { u.disabled = false; localNotice(String(err.message || err), "warn"); }
+          };
+          hd.appendChild(u);
+        }
+        hd.onclick = () => row.classList.toggle("open");
+        const body = h("div", "body");
+        const ap = st.approvals.get(it.id);
+        const hunked = ap && it.status === "waiting" && ap.hunks && ap.hunks.length > 1;
+        if (it.command && it.name === "run_shell") body.appendChild(h("div", "out", "$ " + it.command + (it.detail ? "\n" + it.detail : "")));
+        else if (it.diff && it.diff.length && !hunked) body.appendChild(diffView(it.diff));
+        else if (it.detail) body.appendChild(h("div", "out", it.detail));
+        if (it.image && /^data:image\//.test(it.image)) { const img = h("img", "c-shot"); img.src = it.image; img.alt = it.summary || "screenshot"; body.appendChild(img); }
+        if (ap && it.status === "waiting") { body.prepend(approvalCard(ap)); row.classList.add("open"); }
+        if (!body.childNodes.length) body.appendChild(h("div", "sum", it.summary || ""));
+        row.append(hd, body);
+        return row;
+      }
+      return h("div");
+    }
+
+    function isLast(id) { const keys = [...st.items.keys()]; return keys[keys.length - 1] === id; }
+
+    /** ask_user: the agent's question with its choices as buttons (free text works too). */
+    function questionCard(it) {
+      const card = h("div", "c-question" + (it.answer !== undefined ? " done" : ""));
+      card.appendChild(h("div", "lbl", it.answer !== undefined ? "Question" : "Climber asks"));
+      const q = h("div", "q"); q.appendChild(markdown(it.text)); card.appendChild(q);
+      if (it.answer !== undefined) { card.appendChild(h("div", "ans", "Answered: " + it.answer)); return card; }
+      if (st.readOnly) return card;
+      if (it.options && it.options.length) {
+        const btns = h("div", "opts");
+        for (const o of it.options) {
+          const b = h("button", "c-btn", o);
+          b.onclick = () => { if (st.busy) return; input.value = o; submit(); };
+          btns.appendChild(b);
+        }
+        card.appendChild(btns);
+      }
+      card.appendChild(h("div", "hint", it.options && it.options.length ? "Tap an answer, or type your own below." : "Type your answer below."));
+      return card;
+    }
+
+    function approvalCard(ap) {
+      const card = h("div", "c-approval");
+      card.appendChild(h("div", "q", ap.kind === "shell" ? "Run this command?" : ap.kind === "mcp" ? `${ap.title} (writes data)?` : `${ap.title}?`));
+      for (const why of ap.forceManual || []) card.appendChild(h("div", "why", "⚠ " + why));
+      if (ap.kind === "shell") card.appendChild(h("div", "cmd", ap.command));
+      if (ap.kind === "shell" && ap.detail) card.appendChild(h("div", "cmd", ap.detail));
+      if (ap.kind === "mcp" && ap.detail) card.appendChild(h("div", "cmd", ap.detail));
+      const hunks = ap.kind === "edit" && ap.hunks && ap.hunks.length > 1 ? ap.hunks : null;
+      const btns = h("div", "btns");
+      const yes = h("button", "c-btn primary", ap.kind === "shell" ? "Run" : ap.kind === "status" ? "Confirm" : ap.kind === "screenshot" ? "Capture" : ap.kind === "mcp" ? "Allow" : "Apply");
+      const no = h("button", "c-btn danger", "Deny");
+      if (hunks) {
+        const mask = st.hunkMask.get(ap.id) || hunks.map(() => true);
+        st.hunkMask.set(ap.id, mask);
+        const oldLines = String(ap.oldContent || "").split("\n");
+        const label = () => {
+          const n = mask.filter(Boolean).length;
+          yes.textContent = n === hunks.length ? "Apply all" : n === 0 ? "Apply (none selected)" : `Apply ${n} of ${hunks.length}`;
+          yes.disabled = n === 0;
+        };
+        hunks.forEach((hk, k) => {
+          const box = h("div", "c-hunk" + (mask[k] ? "" : " off"));
+          const head = h("div", "hh");
+          const tog = h("button", "tog", mask[k] ? "✓ keep" : "✗ drop");
+          tog.title = "Keep or drop this change";
+          tog.onclick = () => {
+            mask[k] = !mask[k];
+            box.classList.toggle("off", !mask[k]);
+            tog.textContent = mask[k] ? "✓ keep" : "✗ drop";
+            label();
+            host.onHunks && host.onHunks(ap.id, mask.slice());
+          };
+          head.append(h("span", null, `change ${k + 1} · line ${hk.oldStart + 1}`), tog);
+          const lines = [];
+          for (let i = Math.max(0, hk.oldStart - 2); i < hk.oldStart; i++) lines.push({ t: " ", s: oldLines[i] });
+          for (const d of hk.del) lines.push({ t: "-", s: d });
+          for (const a of hk.add) lines.push({ t: "+", s: a });
+          const after = hk.oldStart + hk.del.length;
+          for (let i = after; i < Math.min(oldLines.length, after + 2); i++) lines.push({ t: " ", s: oldLines[i] });
+          box.append(head, diffView(lines.map((l) => ({ t: l.t, s: String(l.s ?? "").replace(/\r$/, "") }))));
+          card.appendChild(box);
+        });
+        label();
+      }
+      const answer = (approved) => {
+        yes.disabled = no.disabled = true;
+        const params = { id: ap.id, approved, contentHash: ap.contentHash, sessionId: st.sessionId };
+        if (hunks && approved) params.hunks = st.hunkMask.get(ap.id);
+        host.rpc("approval/respond", params).then((r) => {
+          if (r && r.ok === false) { yes.disabled = no.disabled = false; card.appendChild(h("div", "why", r.reason || "rejected")); }
+        }, (e) => { yes.disabled = no.disabled = false; card.appendChild(h("div", "why", String(e.message || e))); });
+      };
+      yes.onclick = () => answer(true); no.onclick = () => answer(false);
+      btns.append(yes, no);
+      if (ap.kind === "edit" && host.openDiff) { const d = h("button", "c-btn", "Open diff"); d.onclick = () => host.openDiff(ap); btns.appendChild(d); }
+      const exp = h("span", "exp"); btns.appendChild(exp);
+      const tick = () => {
+        const left = Math.max(0, ap.expiresAtMs - Date.now());
+        exp.textContent = `expires in ${Math.floor(left / 60000)}:${String(Math.floor((left % 60000) / 1000)).padStart(2, "0")}`;
+        if (left > 0 && card.isConnected) setTimeout(tick, 1000);
+      };
+      setTimeout(tick, 0);
+      card.appendChild(btns);
+      return card;
+    }
+
+    function queueRender(id) {
+      renderQueued.add(id);
+      if (rafPending) return;
+      rafPending = true;
+      requestAnimationFrame(() => {
+        rafPending = false;
+        const stick = nearBottom();
+        for (const qid of renderQueued) {
+          const e = st.items.get(qid);
+          if (!e) continue;
+          if (e.item.kind === "thinking" && e.el) { e.el.querySelector(".body").textContent = e.item.text; continue; }
+          renderItem(e.item);
+        }
+        renderQueued.clear();
+        if (stick) log.scrollTop = log.scrollHeight;
+      });
+    }
+
+    function refreshThinkingTitles() {
+      for (const e of st.items.values()) if (e.item.kind === "thinking" && e.el) e.el.querySelector(".ttl").textContent = st.busy && isLast(e.item.id) ? "Thinking…" : "Thought";
+    }
+
+    // ---- public
+    async function open(sessionId) {
+      st.sessionId = sessionId; st.items.clear(); st.approvals.clear();
+      log.textContent = "";
+      if (!sessionId) { setMeta(null); setStatus(null); empty(); return; }
+      const r = await host.rpc("session/open", { sessionId });
+      setReadOnly(false);
+      st.workspaceOpen = r.workspaceOpen !== false;
+      st.panel = r.panel || [];
+      setMeta(r.session);
+      if (r.session && r.session.archived) setReadOnly(true, "Archived session — restore it from VS Code to continue");
+      for (const ap of r.approvals || []) st.approvals.set(ap.toolItemId, ap);
+      setStatus(r.status);
+      if (!r.items.length) empty();
+      for (const it of r.items) renderItem(it);
+      refreshThinkingTitles();
+      scroll(true);
+      host.persist && host.persist({ sessionId });
+    }
+
+    function event(sessionId, ev) {
+      if (sessionId !== st.sessionId) return;
+      switch (ev.type) {
+        case "item": {
+          const isNew = !st.items.has(ev.item.id);
+          renderItem(ev.item);
+          if (isNew && ev.item.kind !== "thinking") refreshThinkingTitles();
+          if (ev.item.kind === "user") scroll(true); else scroll();
+          break;
+        }
+        case "delta": {
+          const e = st.items.get(ev.id); if (!e) break;
+          if (ev.field === "text") e.item.text += ev.text; else e.item.detail = (e.item.detail || "") + ev.text;
+          queueRender(ev.id); break;
+        }
+        case "status": { const wasBusy = st.busy; setStatus(ev.status); if (wasBusy !== st.busy) refreshThinkingTitles(); break; }
+        case "approval": {
+          st.approvals.set(ev.approval.toolItemId, ev.approval);
+          const e = st.items.get(ev.approval.toolItemId);
+          if (e) renderItem(e.item);
+          scroll(true);
+          host.onApproval && host.onApproval(ev.approval, st.meta);
+          break;
+        }
+        case "approval-done": {
+          for (const [k, ap] of st.approvals) if (ap.id === ev.id) { st.approvals.delete(k); const e = st.items.get(k); if (e) renderItem(e.item); }
+          break;
+        }
+        case "meta":
+          if (ev.session && ev.session.deleted) { open(null); localNotice("This chat was deleted.", "warn"); host.onMeta && host.onMeta(null); break; }
+          setMeta(ev.session);
+          if (ev.session && ev.session.archived && !st.readOnly) setReadOnly(true, "Archived session — restore it from VS Code to continue");
+          break;
+        case "panel": setPanel(ev.entries); break;
+        case "turn-end": refreshThinkingTitles(); host.onTurnEnd && host.onTurnEnd(ev, st.meta); break;
+      }
+    }
+
+    /** /model: the engines the gateway offers, which one runs, and switching (spec: Model selection). */
+    /** Large "buffering" ring: 12 dots, a fading trail, turning in steps. */
+    function ring() {
+      const r = h("div", "c-ring");
+      for (let k = 0; k < 12; k++) { const d = h("i"); d.style.transform = `rotate(${k * 30}deg)`; d.style.opacity = String((k + 1) / 12); r.appendChild(d); }
+      return r;
+    }
+
+    /** Short message that is not part of any chat (e.g. after a model switch with the dialog closed). */
+    function toast(text, ok) {
+      const t = h("div", "c-toast" + (ok ? " ok" : " bad"), text);
+      document.body.appendChild(t);
+      setTimeout(() => t.classList.add("gone"), 6000);
+      setTimeout(() => t.remove(), 6600);
+    }
+
+    /** /model: the engines the gateway offers, which one runs, and switching (spec: Model selection). */
+    async function modelPicker() {
+      const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet");
+      sh.appendChild(h("h3", null, "Models"));
+      const body = h("div", "c-models"); body.textContent = "Checking the engines…";
+      const btns = h("div", "btns"); const close = h("button", "c-btn", "Close"); btns.appendChild(close);
+      sh.append(body, btns); ov.appendChild(sh);
+      document.body.appendChild(ov);
+      let busy = false, open = true, timer = null;
+      const shut = () => { if (busy) return; open = false; if (timer) clearInterval(timer); ov.remove(); };
+      close.onclick = shut;
+      ov.onclick = (e) => { if (e.target === ov) shut(); };
+      const setBusy = (on) => { busy = on; for (const b of sh.querySelectorAll("button")) b.disabled = on; sh.classList.toggle("busy", on); };
+
+      const switching = (label, startedAt) => {
+        body.textContent = "";
+        const box = h("div", "c-switching");
+        const elapsed = h("div", "sub", "");
+        box.append(ring(), h("div", "name", `Switching to ${label}`), h("div", "sub", "Loading the model can take a few minutes; a short test runs when it answers."), elapsed);
+        body.appendChild(box);
+        setBusy(true);
+        if (timer) clearInterval(timer);
+        const tick = () => { const s = Math.round((Date.now() - startedAt) / 1000); elapsed.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+        tick(); timer = setInterval(tick, 1000);
+      };
+
+      const finished = (r, label) => {
+        if (timer) { clearInterval(timer); timer = null; }
+        setBusy(false);
+        const t = r.test || {};
+        const name = r.model || label;
+        const untested = r.ok && !r.test;   // an older sidecar does not run the quick test
+        const good = r.ok && (t.ok || untested);
+        const text = untested ? `Switched to ${name}.` : good ? `Switched to ${name}. Test reply "${t.reply}" in ${t.seconds} s.`
+          : r.ok ? `Switched to ${name}, but the test failed: ${t.error || `unexpected reply "${t.reply}"`}`
+          : `Not switched: ${r.reason}`;
+        host.onModelSwitched && r.ok && host.onModelSwitched({ model: name, test: t, ok: good });
+        if (!open) { toast(text, good); return; }
+        body.textContent = "";
+        const box = h("div", "c-switching");
+        box.append(h("div", good ? "c-done" : "c-fail", good ? "✓" : "!"), h("div", "name", good ? `Now using ${name}` : r.ok ? `Switched to ${name}` : "Not switched"), h("div", "sub", text));
+        body.appendChild(box);
+        close.textContent = "Done";
+      };
+
+      const render = (st, msg) => {
+        body.textContent = "";
+        if (msg) body.appendChild(h("div", "note", msg));
+        if (!st.engines.length) body.appendChild(h("div", "note", "No models are configured."));
+        for (const e of st.engines) {
+          const row = h("div", "row" + (e.active ? " active" : ""));
+          const info = h("div", "info");
+          info.append(h("div", "name", e.label || e.name), h("div", "sub",
+            [e.active ? "running · in use" : e.up ? "running" : "not running", e.id, e.contextSize ? `${fmtK(e.contextSize)} context` : "", e.vision ? "vision" : ""].filter(Boolean).join(" · ")));
+          row.appendChild(info);
+          if (!e.active && st.canSwitch) {
+            const b = h("button", "c-btn primary", "Switch");
+            b.onclick = async () => {
+              const label = e.label || e.name;
+              switching(label, Date.now());
+              const r = await host.rpc("model/switch", { name: e.name }).catch((err) => ({ ok: false, reason: String(err.message || err) }));
+              if (r.ok) finished(r, label);
+              else { setBusy(false); if (timer) clearInterval(timer); render(await host.rpc("model/list", { fresh: true }).catch(() => st), `Not switched: ${r.reason}`); }
+            };
+            row.appendChild(b);
+          }
+          body.appendChild(row);
+        }
+        if (st.engines.length && !st.canSwitch) body.appendChild(h("div", "note", "Switching needs a Climber relay with a switch hook (relay.config.json)."));
+        if (st.side) body.appendChild(h("div", "note", `Side model: ${st.side.model}`));
+      };
+
+      try {
+        const st = await host.rpc("model/list", { fresh: true });
+        if (!st.switching) { render(st); return; }
+        // A switch started elsewhere (other window, the phone): wait for it, then test.
+        const target = st.engines.find((x) => x.name === st.switching);
+        const label = (target && (target.label || target.name)) || st.switching;
+        switching(label, Date.now());
+        for (;;) {
+          await new Promise((r) => setTimeout(r, 4000));
+          const now = await host.rpc("model/list", { fresh: true }).catch(() => null);
+          if (now && !now.switching) {
+            const r = await host.rpc("model/test", {}).catch((err) => ({ test: { ok: false, error: String(err.message || err) } }));
+            finished({ ok: now.active === st.switching, reason: `${label} did not start`, ...r }, label);
+            return;
+          }
+        }
+      } catch (e) { setBusy(false); body.textContent = String(e.message || e); }
+    }
+
+    function setReadOnly(on, why) {
+      st.readOnly = !!on;
+      input.disabled = send.disabled = !!on;
+      input.placeholder = on ? (why || "Read-only") : "Message Climber…  (/ for commands)";
+    }
+
+    /** Show a saved session without the laptop (phone, from the workstation history). */
+    function openSnapshot(session, why) {
+      st.sessionId = session.id; st.items.clear(); st.approvals.clear();
+      log.textContent = "";
+      st.panel = session.panel || [];
+      setMeta({ id: session.id, title: session.title, approvalMode: session.approvalMode, statusIntervalMin: session.statusIntervalMin });
+      setStatus(null);
+      for (const it of session.items || []) renderItem(it);
+      if (!(session.items || []).length) empty();
+      setReadOnly(true, why || "Read-only: the laptop is offline");
+      scroll(true);
+    }
+
+    function setHunks(approvalId, mask) {
+      st.hunkMask.set(approvalId, mask.slice());
+      for (const [k, ap] of st.approvals) if (ap.id === approvalId) { const e = st.items.get(k); if (e) renderItem(e.item); }
+    }
+
+    function localNotice(text, level) {
+      if (log.querySelector(".c-empty")) log.textContent = "";
+      const el = h("div", "c-notice " + (level || ""), text);
+      log.appendChild(el); scroll(true);
+      return el;
+    }
+
+    /** Copy to the clipboard (Clipboard API, with the old textarea trick where it is missing). */
+    async function copyText(text) {
+      try { await navigator.clipboard.writeText(text); return true; } catch { /* fall back */ }
+      const ta = h("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      let ok = false; try { ok = document.execCommand("copy"); } catch { ok = false; }
+      ta.remove();
+      return ok;
+    }
+
+    function copyButton(text) {
+      const b = h("button", "c-copyid"); b.innerHTML = COPY_ICON; b.title = "Copy"; b.setAttribute("aria-label", "Copy");
+      b.onclick = async (e) => {
+        e.stopPropagation();
+        const ok = await copyText(text);
+        b.innerHTML = ok ? CHECK_ICON : COPY_ICON; b.classList.toggle("done", ok);
+        b.title = ok ? "Copied" : "Copy failed";
+        setTimeout(() => { b.innerHTML = COPY_ICON; b.classList.remove("done"); b.title = "Copy"; }, 1500);
+      };
+      return b;
+    }
+
+    /** The command list in a dialog: tap one to run it (or to type its argument). */
+    function commandPalette() {
+      const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet c-cmds");
+      sh.appendChild(h("h3", null, "Commands"));
+      const list = h("div", "list");
+      const shut = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
+      const onKey = (e) => { if (e.key === "Escape") shut(); };
+      const auto = st.meta && st.meta.approvalMode === "auto";
+      for (const c of COMMANDS) {
+        const row = h("button", "row");
+        const name = h("span", "name", c.name + (c.arg ? " " + c.arg : ""));
+        const active = (c.name === "/auto" && auto) || (c.name === "/manual" && st.meta && !auto);
+        if (active) row.classList.add("active");
+        row.append(name, h("span", "desc", c.desc + (active ? " (current)" : "")));
+        row.onclick = () => {
+          shut();
+          if (c.arg) { input.value = c.name + " "; autosize(); input.focus(); return; }
+          slash(c.name).catch((e) => localNotice(String(e.message || e), "error"));
+        };
+        list.appendChild(row);
+      }
+      const btns = h("div", "btns"); const close = h("button", "c-btn", "Close"); close.onclick = shut; btns.appendChild(close);
+      sh.append(list, btns); ov.appendChild(sh);
+      ov.onclick = (e) => { if (e.target === ov) shut(); };
+      document.addEventListener("keydown", onKey);
+      document.body.appendChild(ov);
+    }
+    hint.onclick = () => commandPalette();
+
+    function sheet(titleText, content, editable, onSave) {
+      const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet");
+      sh.appendChild(h("h3", null, titleText));
+      const area = editable ? h("textarea") : h("pre", null, content);
+      if (editable) area.value = content;
+      const btns = h("div", "btns");
+      const close = h("button", "c-btn", editable ? "Cancel" : "Close"); close.onclick = () => ov.remove();
+      btns.appendChild(close);
+      if (editable) { const save = h("button", "c-btn primary", "Save"); save.onclick = async () => { await onSave(area.value); ov.remove(); }; btns.appendChild(save); }
+      sh.append(area, btns); ov.appendChild(sh);
+      ov.onclick = (e) => { if (e.target === ov) ov.remove(); };
+      document.body.appendChild(ov);
+    }
+
+    async function slash(text) {
+      const [cmd, ...rest] = text.trim().split(/\s+/);
+      const args = rest.join(" ");
+      if (host.slash && (await host.slash(cmd, args, api))) return;
+      const sid = st.sessionId;
+      const need = () => { if (!sid) { localNotice("No session yet — send a message first."); return false; } return true; };
+      switch (cmd) {
+        case "/id": {
+          if (!sid) { localNotice("No session yet."); return; }
+          const n = localNotice("Session ID: "); n.classList.add("c-idnote");
+          n.append(h("code", null, sid), copyButton(sid));
+          return;
+        }
+        case "/clear": {
+          // Archive this chat and continue in a fresh one in the same workspace (spec).
+          if (!sid) { localNotice("This is already a fresh chat."); return; }
+          const r = await host.rpc("session/clear", { sessionId: sid });
+          await open(r.session.id);
+          host.onCleared && host.onCleared(r);
+          localNotice("Fresh chat. The previous one is archived.");
+          return;
+        }
+        case "/compact": if (!need()) return; localNotice("Compacting…"); await host.rpc("session/compact", { sessionId: sid }).catch((e) => localNotice(String(e.message || e), "error")); return;
+        case "/auto": {
+          if (!need()) return;
+          if (st.meta && st.meta.approvalMode === "auto") { localNotice("Auto approval is already on."); return; }
+          confirmAuto(() => localNotice("Auto approval on: edits apply directly, commands are checked by the side model (unclear, git commit/push → you decide)."));
+          return;
+        }
+        case "/host": if (!need()) return; toggleHost(); return;
+        case "/manual": if (!need()) return; await host.rpc("session/setMode", { sessionId: sid, mode: "manual" }); localNotice("Manual approval: every edit and command asks you first."); return;
+        case "/model": { await modelPicker(); return; }
+        case "/belay": {
+          if (!need()) return;
+          const r = await host.rpc("session/context", { sessionId: sid });
+          sheet(`Loaded context: ${r.files.length ? r.files.join(", ") : "no BELAY.md / .climber files"}`, r.systemPrompt, false);
+          if (host.onLegacy && r.legacyFiles && r.legacyFiles.length) host.onLegacy(r.legacyFiles, true);
+          return;
+        }
+        case "/status": {
+          if (!need()) return;
+          if (!args) { localNotice(st.meta && st.meta.statusIntervalMin ? `Status updates every ${st.meta.statusIntervalMin} min. "/status off" stops them.` : "No periodic status updates. \"/status 15\" asks for one every 15 minutes."); return; }
+          const minutes = /^off$/i.test(args) ? 0 : parseInt(args, 10);
+          if (Number.isNaN(minutes)) { localNotice("Usage: /status 15  or  /status off", "warn"); return; }
+          await host.rpc("session/setStatusInterval", { sessionId: sid, minutes });
+          localNotice(minutes ? `The agent will post a status update every ${minutes} min during long tasks.` : "Periodic status updates off.");
+          return;
+        }
+        case "/watchers": {
+          if (!need()) return;
+          const r = await host.rpc("session/watchers", { sessionId: sid });
+          sheet("Timers and watchers", r.watchers.length ? r.watchers.map((w) => `${w.id}  ${w.kind}  ${w.target}${w.fireAt ? "  fires " + new Date(w.fireAt).toLocaleTimeString() : ""}${w.state ? "  (" + w.state + ")" : ""}\n    ${w.note}`).join("\n\n") : "None.", false);
+          return;
+        }
+        case "/audit": {
+          const r = await host.rpc("audit/list", { limit: 300 });
+          sheet("Audit log (workstation)", (r.entries || []).map((e) => `${new Date(e.at_ms).toLocaleString()}  ${e.kind}  ${e.detail}`).join("\n") || "Empty.", false);
+          return;
+        }
+        case "/memory": {
+          const r = await host.rpc("memory/get", {});
+          sheet("Memory (shared across workspaces)", r.content || "# Memory\n", true, (c) => host.rpc("memory/set", { content: c }));
+          return;
+        }
+        default: localNotice(`Unknown command ${cmd}`, "warn");
+      }
+    }
+
+    async function submit() {
+      if (st.readOnly) return;
+      if (st.busy) { if (st.sessionId) host.rpc("session/cancel", { sessionId: st.sessionId }); return; }
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = ""; autosize();
+      if (text.startsWith("/")) { await slash(text).catch((e) => localNotice(String(e.message || e), "error")); return; }
+      try {
+        if (!st.sessionId) {
+          if (!host.createSession) { localNotice("Pick a session first.", "warn"); input.value = text; return; }
+          const id = await host.createSession();
+          await open(id);
+        }
+        setStatus(Object.assign({}, st.status || {}, { busy: true, line: "sending…" }));
+        await host.rpc("session/prompt", { sessionId: st.sessionId, text });
+      } catch (e) {
+        setStatus(Object.assign({}, st.status || {}, { busy: false }));
+        localNotice(String(e.message || e), "error");
+        input.value = text;
+      }
+    }
+
+    function autosize() { input.style.height = "auto"; input.style.height = Math.min(200, input.scrollHeight) + "px"; }
+    input.addEventListener("input", autosize);
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !(host.kind === "phone" && window.matchMedia("(pointer: coarse)").matches)) { e.preventDefault(); submit(); }
+      if (e.key === "Escape" && st.busy && st.sessionId) host.rpc("session/cancel", { sessionId: st.sessionId });
+    });
+    send.onclick = submit;
+    brand.onclick = () => host.onLogo && host.onLogo();
+    newBtn.onclick = () => (host.onNewSession ? host.onNewSession() : open(null));
+    /** Auto approval always needs a deliberate yes (chip and /auto alike); manual is instant. */
+    function confirmAuto(onDone) {
+      confirmBox("Turn on auto approval for this session?",
+        "Edits are applied without asking. Commands are checked by the side model and only run on its clear approval; anything unclear, outside the workspace, installing packages or changing git history (commit, push, …) still asks you.",
+        "Turn on auto", async () => { await host.rpc("session/setMode", { sessionId: st.sessionId, mode: "auto" }); onDone && onDone(); });
+    }
+    /** Host access: a deliberate yes to turn on, instant off. */
+    function toggleHost() {
+      if (!st.sessionId || st.readOnly) return;
+      if (st.meta && st.meta.hostAccess) {
+        host.rpc("session/setHostAccess", { sessionId: st.sessionId, on: false }).then(() => localNotice("Host access off: the agent works inside the workspace again.")).catch((e) => localNotice(String(e.message || e), "error"));
+        return;
+      }
+      confirmBox("Turn on host access for this chat?",
+        "The agent's file tools may read and write anywhere on this computer, and its commands run without the workspace sandbox (full environment, unrestricted network). Your approval mode still applies; git commit/push still ask. Only this chat is affected.",
+        "Turn on host access", async () => { await host.rpc("session/setHostAccess", { sessionId: st.sessionId, on: true }); localNotice("Host access on for this chat."); });
+    }
+    hostChip.onclick = toggleHost;
+    mode.onclick = async () => {
+      if (!st.sessionId || st.readOnly) return;
+      if (st.meta && st.meta.approvalMode === "auto") { await host.rpc("session/setMode", { sessionId: st.sessionId, mode: "manual" }); return; }
+      confirmAuto();
+    };
+
+    function confirmBox(titleText, text, okText, onOk) {
+      const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet");
+      sh.appendChild(h("h3", null, titleText));
+      const p = h("p", null, text); p.style.cssText = "margin:0;padding:12px 14px;color:var(--muted)";
+      const btns = h("div", "btns");
+      const no = h("button", "c-btn", "Cancel"); no.onclick = () => ov.remove();
+      const ok = h("button", "c-btn primary", okText); ok.onclick = async () => { ov.remove(); await onOk(); };
+      btns.append(no, ok); sh.append(p, btns); ov.appendChild(sh);
+      ov.onclick = (e) => { if (e.target === ov) ov.remove(); };
+      document.body.appendChild(ov);
+    }
+
+    const api = { open, openSnapshot, event, setConnection, setHunks, notice: localNotice, focus: () => input.focus(), get sessionId() { return st.sessionId; }, get meta() { return st.meta; }, get readOnly() { return st.readOnly; }, sheet };
+    return api;
+  }
+
+  window.ClimberChat = { create, markdown, LOGO };
+})();

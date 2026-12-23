@@ -1,0 +1,185 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import type { ChatMessage } from "./llm.js";
+import { placeholderTitle } from "./titles.js";
+import type { DiffLine } from "./diff.js";
+
+export type ApprovalMode = "manual" | "auto";
+
+export type TranscriptItem =
+  | { id: string; kind: "user"; text: string; at: number }
+  | { id: string; kind: "assistant"; text: string; at: number }
+  | { id: string; kind: "thinking"; text: string; at: number }
+  | { id: string; kind: "notice"; text: string; at: number; level?: "info" | "warn" | "error" }
+  /** ask_user: a question with optional answer choices; `answer` once the user replied. */
+  | { id: string; kind: "question"; text: string; options?: string[]; at: number; answer?: string }
+  | {
+      id: string; kind: "tool"; at: number; name: string; title: string;
+      status: "running" | "waiting" | "ok" | "error" | "denied";
+      summary: string; detail?: string; command?: string; path?: string; diff?: DiffLine[];
+      /** Stored screenshot (data URL), only when the user opted in. */
+      image?: string;
+      /** Subagent attribution (nested display). */
+      subagent?: { id: string; task: string };
+      /** Snapshot id of an applied write (Undo), and whether it was undone. */
+      undo?: string;
+      undone?: boolean;
+    };
+
+export interface StatusEntry { at: number; phase: string; text: string; }
+
+export interface SessionMeta {
+  id: string;
+  parentId?: string;
+  workspaceId: string;
+  workspaceRoot: string;
+  title: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  archived: boolean;
+  approvalMode: ApprovalMode;
+  statusIntervalMin?: number;
+  /** Host access (per-session opt-in): file tools may leave the workspace, commands get the full environment. */
+  hostAccess?: boolean;
+}
+
+export interface Session extends SessionMeta {
+  /** Set while a turn runs; still set after a crash or pause, so the turn resumes on reopen. */
+  running?: { startedAt: number; prompt: string; paused?: string };
+  /** Status panel (separate from the transcript). */
+  panel?: StatusEntry[];
+  lastStatusAt?: number;
+  /** Watcher/timer notifications waiting for the session to be idle and open. */
+  wakes?: string[];
+  /** Transcript id of an ask_user question still waiting for the user's answer. */
+  pendingQuestion?: string;
+  /** Notes for the model (e.g. an undone edit), added to the next message. */
+  pendingNotes?: string[];
+  titled: boolean;
+  messages: ChatMessage[];
+  summary: string | null;
+  items: TranscriptItem[];
+  contextTokens: number;
+}
+
+/** Sessions live in the sidecar data dir, one JSON file each (survive reloads, restarts, crashes). */
+export class SessionStore {
+  private sessions = new Map<string, Session>();
+  private saveTimers = new Map<string, NodeJS.Timeout>();
+  private readonly dir: string;
+
+  constructor(dataDir: string) {
+    this.dir = join(dataDir, "sessions");
+    mkdirSync(this.dir, { recursive: true });
+    for (const name of readdirSync(this.dir)) {
+      if (!name.endsWith(".json")) continue;
+      try {
+        const s = JSON.parse(readFileSync(join(this.dir, name), "utf8")) as Session;
+        repairToolPairs(s.messages);
+        this.sessions.set(s.id, s);
+      } catch { /* corrupt file: skip */ }
+    }
+  }
+
+  all(): Session[] { return [...this.sessions.values()]; }
+
+  /** Called after every write (relay history mirror). */
+  onSaved: ((s: Session) => void) | null = null;
+
+  /** Restore a session from the relay mirror when it is missing locally. */
+  adopt(s: Session): void {
+    if (this.sessions.has(s.id)) return;
+    repairToolPairs(s.messages);
+    this.sessions.set(s.id, s);
+    this.saveNow(s);
+  }
+
+  create(workspaceRoot: string, workspaceId = workspaceRoot): Session {
+    const now = Date.now();
+    const s: Session = {
+      id: `s-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      workspaceId, workspaceRoot: resolve(workspaceRoot), title: placeholderTitle(), titled: false,
+      createdAtMs: now, updatedAtMs: now, archived: false, approvalMode: "manual",
+      messages: [], summary: null, items: [], contextTokens: 0,
+    };
+    this.sessions.set(s.id, s);
+    this.saveNow(s);
+    return s;
+  }
+
+  get(id: string): Session | undefined { return this.sessions.get(id); }
+
+  list(filter: { workspaceRoot?: string; includeArchived?: boolean; archivedOnly?: boolean } = {}): SessionMeta[] {
+    const root = filter.workspaceRoot ? resolve(filter.workspaceRoot).toLowerCase() : null;
+    return [...this.sessions.values()]
+      .filter((s) => !s.parentId)
+      .filter((s) => (filter.archivedOnly ? s.archived : filter.includeArchived || !s.archived) && (!root || s.workspaceRoot.toLowerCase() === root))
+      .sort((a, b) => b.updatedAtMs - a.updatedAtMs)
+      .map(meta);
+  }
+
+  /** Debounced save; call after every change. */
+  save(s: Session): void {
+    s.updatedAtMs = Date.now();
+    if (this.saveTimers.has(s.id)) return;
+    this.saveTimers.set(s.id, setTimeout(() => { this.saveTimers.delete(s.id); this.saveNow(s); }, 300));
+  }
+
+  saveNow(s: Session): void {
+    const t = this.saveTimers.get(s.id);
+    if (t) { clearTimeout(t); this.saveTimers.delete(s.id); }
+    const file = join(this.dir, `${s.id}.json`);
+    writeFileSync(file + ".tmp", serialize(s));
+    renameSync(file + ".tmp", file);
+    try { this.onSaved?.(s); } catch { /* mirror is best effort */ }
+  }
+
+  flush(): void {
+    for (const id of [...this.saveTimers.keys()]) { const s = this.sessions.get(id); if (s) this.saveNow(s); }
+  }
+
+  /** Delete a session for good (its file too). */
+  remove(id: string): boolean {
+    const t = this.saveTimers.get(id);
+    if (t) { clearTimeout(t); this.saveTimers.delete(id); }
+    const had = this.sessions.delete(id);
+    rmSync(join(this.dir, `${id}.json`), { force: true });
+    return had;
+  }
+
+  exists(id: string): boolean { return existsSync(join(this.dir, `${id}.json`)); }
+}
+
+export function meta(s: Session): SessionMeta {
+  const { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, hostAccess } = s;
+  return { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, ...(hostAccess ? { hostAccess } : {}) };
+}
+
+/** JSON for disk/relay. Screenshots sent to the model are ephemeral (spec): image parts are dropped. */
+export function serialize(s: Session): string {
+  return JSON.stringify(s, (key, value) => {
+    if (key === "image_url" && value && typeof value.url === "string" && value.url.startsWith("data:")) return { url: "about:blank#ephemeral-screenshot" };
+    return value;
+  });
+}
+
+/** After a crash mid-turn, an assistant tool call may lack its result: add one so the history stays valid. */
+export function repairToolPairs(messages: ChatMessage[]): void {
+  // Ephemeral screenshots were dropped on save: keep a text note instead of a dead image URL.
+  for (const m of messages) {
+    if (m.role === "user" && Array.isArray(m.content)) {
+      m.content = m.content.map((p) => (p.type === "image_url" && !p.image_url.url.startsWith("data:") ? { type: "text" as const, text: "[screenshot omitted: screenshots are not kept]" } : p));
+    }
+  }
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "assistant" || !m.tool_calls?.length) continue;
+    const answered = new Set<string>();
+    let j = i + 1;
+    while (j < messages.length && messages[j].role === "tool") { answered.add((messages[j] as { tool_call_id: string }).tool_call_id); j++; }
+    const missing = m.tool_calls.filter((c) => !answered.has(c.id));
+    if (missing.length) {
+      messages.splice(j, 0, ...missing.map((c) => ({ role: "tool" as const, tool_call_id: c.id, content: "[interrupted: the sidecar stopped before this tool finished]" })));
+    }
+  }
+}

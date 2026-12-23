@@ -1,0 +1,29 @@
+{
+  "name": "climber",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Local-first coding agent for VS Code on your own models, with a phone app and a relay.",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/Metaby/climber" },
+  "workspaces": [
+    "shared",
+    "sidecar",
+    "extension",
+    "relay",
+    "phone"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "check": "npm run build && npm run test"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/vscode": "^1.150.0",
+    "@types/ws": "^8.18.2",
+    "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  }
+}

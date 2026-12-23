@@ -1,0 +1,5 @@
+node_modules/
+dist/
+*.log
+extension/media/chat-ui.js
+extension/media/chat.css

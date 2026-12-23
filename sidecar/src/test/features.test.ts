@@ -1,0 +1,506 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createSidecar, type Client, type SidecarOptions } from "../server.js";
+import { contentText, type ChatMessage, type Llm, type StreamHandlers, type StreamResult } from "../llm.js";
+import type { SessionEvent } from "../agent.js";
+import { computeHunks, applyHunks } from "../diff.js";
+import { RelayClient } from "../relayClient.js";
+
+type Step = { content?: string; calls?: { name: string; args: Record<string, unknown> }[]; throw?: string };
+
+/** Model driven by a function of the conversation (deterministic under parallel subagents). */
+class FnLlm implements Llm {
+  info = { baseUrl: "fake", id: "fake", contextSize: 100_000, vision: false };
+  calls = 0;
+  constructor(private readonly next: (msgs: ChatMessage[], n: number) => Step) {}
+  async stream(messages: ChatMessage[], _t: unknown, h: StreamHandlers): Promise<StreamResult> {
+    const s = this.next(messages, this.calls++);
+    if (s.throw) throw new Error(s.throw);
+    if (s.content) h.onContent?.(s.content);
+    return {
+      content: s.content ?? "", reasoning: "", finishReason: s.calls ? "tool_calls" : "stop", promptTokens: 100, completionTokens: 10, tokPerSec: 50,
+      toolCalls: (s.calls ?? []).map((c, i) => ({ id: `c${this.calls}-${i}`, type: "function" as const, function: { name: c.name, arguments: JSON.stringify(c.args) } })),
+    };
+  }
+  async complete(): Promise<string> { return "summary"; }
+}
+
+const lastTool = (m: ChatMessage[]) => [...m].reverse().find((x) => x.role === "tool") as { content: string } | undefined;
+const lastUser = (m: ChatMessage[]) => contentText(([...m].reverse().find((x) => x.role === "user") as any)?.content);
+const isSub = (m: ChatMessage[]) => String(m[0].content).includes("You are a subagent");
+
+function setup(llm: Llm, opts: { relay?: RelayClient; answer?: (ev: any) => Record<string, unknown> | null; sidecar?: Partial<SidecarOptions> } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), "climber-f-"));
+  const ws = mkdtempSync(join(tmpdir(), "climber-fws-"));
+  const sidecar = createSidecar({ dataDir, version: "0.2.0", build: "test", getLlm: async () => llm, watcherIntervalMs: null, retryBaseMs: 5, resumeDelayMs: 0, relay: opts.relay ?? null, ...opts.sidecar });
+  const events: SessionEvent[] = [];
+  let client: Client;
+  client = sidecar.addClient("test", (_sid, ev) => {
+    events.push(ev);
+    if (ev.type === "approval") {
+      const extra = opts.answer ? opts.answer(ev) : {};
+      if (extra === null) return;
+      void sidecar.handle(client, { method: "approval/respond", params: { id: ev.approval.id, approved: true, ...extra } });
+    }
+  });
+  client.kind = "vscode";
+  client.workspaces.add(ws);
+  const newSession = async () => ((await sidecar.handle(client, { method: "session/new", params: { workspaceRoot: ws } })) as any).session.id as string;
+  const prompt = async (id: string, text: string) => ((await sidecar.handle(client, { method: "session/prompt", params: { sessionId: id, text, wait: true } })) as any).text as string;
+  return { sidecar, client, ws, dataDir, events, newSession, prompt };
+}
+
+test("hunks: compute and apply a subset", () => {
+  const old = "a\nb\nc\nd\ne\nf\n";
+  const neu = "a\nB\nc\nd\ne\nF\n";
+  const hunks = computeHunks(old, neu);
+  assert.equal(hunks.length, 2);
+  assert.equal(applyHunks(old, hunks, [true, true]), neu);
+  assert.equal(applyHunks(old, hunks, [true, false]), "a\nB\nc\nd\ne\nf\n");
+  assert.equal(applyHunks(old, hunks, [false, true]), "a\nb\nc\nd\ne\nF\n");
+});
+
+test("per-hunk approval: only accepted hunks are written, the model is told", async () => {
+  const llm = new FnLlm((m, n) => n === 0 ? { calls: [{ name: "read_file", args: { path: "f.txt" } }] }
+    : n === 1 ? { calls: [{ name: "write_file", args: { path: "f.txt", content: "a\nB\nc\nd\ne\nF\n" } }] }
+    : { content: lastTool(m)!.content });
+  const t = setup(llm, { answer: (ev) => ({ hunks: ev.approval.hunks.map((_: unknown, i: number) => i === 0) }) });
+  writeFileSync(join(t.ws, "f.txt"), "a\nb\nc\nd\ne\nf\n");
+  const id = await t.newSession();
+  const text = await t.prompt(id, "edit");
+  assert.equal(readFileSync(join(t.ws, "f.txt"), "utf8"), "a\nB\nc\nd\ne\nf\n");
+  assert.match(text, /partially/);
+  assert.match(text, /rejected #2/);
+});
+
+test("workstation outage: the turn waits and retries, then completes", async () => {
+  const llm = new FnLlm((_m, n) => (n < 2 ? { throw: "fetch failed" } : { content: "back online" }));
+  const t = setup(llm);
+  const id = await t.newSession();
+  assert.equal(await t.prompt(id, "hi"), "back online");
+  assert.ok(t.events.some((e) => e.type === "item" && e.item.kind === "notice" && /Lost the connection/.test(e.item.text)));
+  assert.ok(t.events.some((e) => e.type === "status" && /retrying/.test(e.status.line)));
+});
+
+test("closing VS Code pauses the turn; reopening resumes it", async () => {
+  let gate: () => void = () => {};
+  const llm = new FnLlm((m, n) => {
+    if (n === 0) return { calls: [{ name: "run_shell", args: { command: "echo first" } }] };
+    return { content: `resumed: ${lastUser(m).slice(0, 90)}` };
+  });
+  const t = setup(llm, { answer: () => null });  // never answers: the turn waits on the approval
+  const id = await t.newSession();
+  const running = t.prompt(id, "long task");
+  await new Promise((r) => setTimeout(r, 50));
+  t.sidecar.removeClient(t.client);              // VS Code closed
+  await running;
+  const s = t.sidecar.store.get(id)!;
+  assert.equal(s.running?.paused, "VS Code was closed");
+  const editor = t.sidecar.addClient("test", (_sid, ev) => t.events.push(ev));
+  await t.sidecar.handle(editor, { method: "session/open", params: { sessionId: id } });
+  await t.sidecar.handle(editor, { method: "initialize", params: { kind: "vscode", workspaces: [t.ws] } });
+  for (let i = 0; i < 100 && !t.events.some((e) => e.type === "turn-end" && /resumed/.test(e.text)); i++) await new Promise((r) => setTimeout(r, 10));
+  const end = t.events.filter((e) => e.type === "turn-end").pop() as any;
+  assert.match(end.text, /resumed: \[Climber: your previous task was interrupted \(VS Code was closed\)/);
+  void gate;
+});
+
+test("crash recovery: an interrupted turn resumes and the partial tool is named", async () => {
+  const llm = new FnLlm((m) => ({ content: lastUser(m) }));
+  const t = setup(llm);
+  const id = await t.newSession();
+  const s = t.sidecar.store.get(id)!;
+  s.running = { startedAt: Date.now(), prompt: "x" };        // as if the sidecar died mid-turn
+  t.sidecar.store.saveNow(s);
+  writeFileSync(join(t.dataDir, "journal.jsonl"), JSON.stringify({ type: "checkpoint", sessionId: id, beforeTool: "run_shell", atMs: 1 }) + "\n");
+  const again = createSidecar({ dataDir: t.dataDir, version: "0.2.0", build: "test", getLlm: async () => llm, watcherIntervalMs: null, resumeDelayMs: 0 });
+  const evs: SessionEvent[] = [];
+  const c = again.addClient("test", (_sid, ev) => evs.push(ev));
+  await again.handle(c, { method: "initialize", params: { kind: "vscode", workspaces: [t.ws] } });
+  await again.handle(c, { method: "session/open", params: { sessionId: id } });
+  for (let i = 0; i < 100 && !evs.some((e) => e.type === "turn-end"); i++) await new Promise((r) => setTimeout(r, 10));
+  const end = evs.find((e) => e.type === "turn-end") as any;
+  assert.match(end.text, /sidecar stopped unexpectedly/);
+  assert.match(end.text, /run_shell/);
+});
+
+test("subagents: two run in parallel and report back; nested on the parent's row", async () => {
+  const llm = new FnLlm((m, n) => {
+    if (isSub(m)) return { content: `report for ${lastUser(m)}` };
+    if (!m.some((x) => x.role === "tool")) return { calls: [{ name: "spawn_subagent", args: { task: "task A" } }, { name: "spawn_subagent", args: { task: "task B" } }] };
+    return { content: m.filter((x) => x.role === "tool").map((x: any) => x.content).join(" | ") };
+  });
+  const t = setup(llm);
+  const id = await t.newSession();
+  const text = await t.prompt(id, "split it");
+  assert.match(text, /report for task A/);
+  assert.match(text, /report for task B/);
+  const rows = t.sidecar.store.get(id)!.items.filter((i) => i.kind === "tool" && i.name === "spawn_subagent") as any[];
+  assert.equal(rows.length, 2);
+  assert.ok(rows.every((r) => r.status === "ok" && r.subagent?.id));
+  const list = (await t.sidecar.handle(t.client, { method: "session/list", params: {} })) as any;
+  assert.equal(list.sessions.length, 1, "subagent sessions are not listed");
+});
+
+test("timers wake the session as a new turn; status panel is separate from the transcript", async () => {
+  const llm = new FnLlm((m, n) => {
+    const u = lastUser(m);
+    if (/Notification from your timers/.test(u)) return { content: "timer handled" };
+    if (n === 0) return { calls: [{ name: "set_timer", args: { minutes: 1, note: "check the build" } }, { name: "update_status", args: { phase: "building", text: "compiling 3/8" } }] };
+    return { content: "ok" };
+  });
+  const t = setup(llm);
+  const id = await t.newSession();
+  await t.prompt(id, "start");
+  const open = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
+  assert.equal(open.panel[0].phase, "building");
+  assert.equal(open.watchers.length, 1);
+  assert.ok(t.events.some((e) => e.type === "panel"));
+  await t.sidecar.watchers.tick(Date.now() + 61_000);
+  for (let i = 0; i < 100 && !t.events.some((e) => e.type === "turn-end" && e.text === "timer handled"); i++) await new Promise((r) => setTimeout(r, 10));
+  const items = t.sidecar.store.get(id)!.items;
+  assert.ok(items.some((i) => i.kind === "user" && i.text.startsWith("⏰") && /check the build/.test(i.text)));
+});
+
+test("periodic status updates need the user's confirmation", async () => {
+  const llm = new FnLlm((_m, n) => (n === 0 ? { calls: [{ name: "schedule_status_updates", args: { minutes: 15 } }] } : { content: "ok" }));
+  const t = setup(llm);
+  const id = await t.newSession();
+  await t.prompt(id, "keep me posted");
+  assert.ok(t.events.some((e) => e.type === "approval" && e.approval.kind === "status"));
+  assert.equal(t.sidecar.store.get(id)!.statusIntervalMin, 15);
+});
+
+test("gateway MCP tools: listed for the model and called through the relay", async () => {
+  const relay = new RelayClient(null);
+  const calls: any[] = [];
+  relay.call = (async (method: string, params: any) => {
+    calls.push({ method, params });
+    if (method === "mcp/tools") return { tools: [{ server: "web", tool: "web_search", name: "web_search", description: "search", inputSchema: { type: "object", properties: { query: { type: "string" } } }, readOnly: true }], instructions: ["use the web"] };
+    if (method === "mcp/call") return { text: `1. Result for ${params.args.query}` };
+    return {};
+  }) as any;
+  const llm = new FnLlm((m, n) => (n === 0 ? { calls: [{ name: "web_search", args: { query: "llama.cpp jinja" } }] } : { content: lastTool(m)!.content }));
+  const t = setup(llm, { relay });
+  const id = await t.newSession();
+  assert.equal(await t.prompt(id, "search"), "1. Result for llama.cpp jinja");
+  assert.ok(calls.some((c) => c.method === "mcp/call" && c.params.server === "web"));
+});
+
+test("screenshots are blocked for models without vision", async () => {
+  const llm = new FnLlm((m, n) => (n === 0 ? { calls: [{ name: "screenshot", args: {} }] } : { content: lastTool(m)!.content }));
+  const t = setup(llm);
+  const id = await t.newSession();
+  assert.match(await t.prompt(id, "look"), /no vision/);
+});
+
+test("model switch: refused while busy; afterwards a quick test runs outside every session", async () => {
+  const llm = new FnLlm(() => ({ content: "ok" }));
+  (llm as any).complete = async () => "OK";
+  const dataDir = mkdtempSync(join(tmpdir(), "climber-sw-"));
+  const switched: string[] = [];
+  const sidecar = createSidecar({
+    dataDir, version: "0.3.0", build: "test", getLlm: async () => llm, watcherIntervalMs: null,
+    models: { list: async () => ({ engines: [] }), switchTo: async (name) => { switched.push(name); return { ok: true }; } },
+  });
+  const c = sidecar.addClient("test", () => {});
+  const r = (await sidecar.handle(c, { method: "model/switch", params: { name: "b" } })) as any;
+  assert.deepEqual(switched, ["b"]);
+  assert.equal(r.ok, true);
+  assert.equal(r.test.ok, true);
+  assert.equal(r.test.reply, "OK");
+  assert.equal(sidecar.store.all().length, 0, "the test creates no session");
+});
+
+test("a model change is announced to every connected window", async () => {
+  let current = new FnLlm(() => ({ content: "x" }));
+  const dataDir = mkdtempSync(join(tmpdir(), "climber-mc-"));
+  const sidecar = createSidecar({ dataDir, version: "0.3.0", build: "test", getLlm: async () => current, watcherIntervalMs: null, modelCheckMs: 20 });
+  const seen: any[] = [];
+  const a = sidecar.addClient("test", () => {}); a.notify = (m, p) => seen.push(["a", m, p]);
+  const b = sidecar.addClient("test", () => {}); b.notify = (m, p) => seen.push(["b", m, p]);
+  await new Promise((r) => setTimeout(r, 60));
+  const next = new FnLlm(() => ({ content: "y" }));
+  next.info = { ...next.info, id: "other-model" };
+  current = next;
+  await new Promise((r) => setTimeout(r, 80));
+  const changes = seen.filter(([, m, p]) => m === "model" && p.model?.id === "other-model");
+  assert.deepEqual(changes.map(([who]) => who).sort(), ["a", "b"]);
+  sidecar.shutdown();
+});
+
+test("/clear archives the chat and opens a fresh one in the same workspace; delete removes it for good", async () => {
+  const t = setup(new FnLlm(() => ({ content: "hi" })));
+  const id = await t.newSession();
+  await t.prompt(id, "hello");
+  const r = (await t.sidecar.handle(t.client, { method: "session/clear", params: { sessionId: id } })) as any;
+  assert.notEqual(r.session.id, id);
+  assert.equal(r.session.workspaceRoot.toLowerCase(), t.sidecar.store.get(id)!.workspaceRoot.toLowerCase());
+  assert.equal(t.sidecar.store.get(id)!.archived, true);
+  const list = (await t.sidecar.handle(t.client, { method: "session/list", params: {} })) as any;
+  assert.deepEqual(list.sessions.map((s: any) => s.id), [r.session.id]);
+  await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } });
+  await t.sidecar.handle(t.client, { method: "session/delete", params: { sessionId: id } });
+  assert.equal(t.sidecar.store.get(id), undefined);
+  assert.ok(t.events.some((e: any) => e.type === "meta" && e.session.deleted));
+  const again = createSidecar({ dataDir: t.dataDir, version: "0.3.0", build: "test", getLlm: async () => null, watcherIntervalMs: null });
+  assert.equal(again.store.get(id), undefined, "gone from disk too");
+});
+
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("a chat started on the phone shows up in every VS Code window's session list at once", async () => {
+  const t = setup(new FnLlm(() => ({ content: "hi" })));
+  const phone = t.sidecar.addClient("relay", () => {});
+  const r = (await t.sidecar.handle(phone, { method: "session/new", params: { workspaceRoot: t.ws } })) as any;
+  assert.ok(t.events.some((e) => e.type === "meta" && e.session.id === r.session.id), "VS Code got the new session without subscribing to it");
+  const before = t.events.length;
+  await t.sidecar.handle(phone, { method: "session/rename", params: { sessionId: r.session.id, title: "from phone" } });
+  assert.ok(t.events.slice(before).some((e) => e.type === "meta" && e.session.title === "from phone"));
+  // Only list changes are broadcast; the chat itself stays with the clients that opened it.
+  await t.sidecar.handle(phone, { method: "session/prompt", params: { sessionId: r.session.id, text: "hello", wait: true } });
+  assert.ok(!t.events.slice(before).some((e) => e.type === "item"));
+});
+
+test("two windows: closing one pauses only its chats, the sidecar exits after the last", async () => {
+  let idle = 0;
+  const t = setup(new FnLlm(() => ({ content: "hi" })), { sidecar: { onIdle: () => { idle++; }, idleGraceMs: 30 } });
+  await t.sidecar.handle(t.client, { method: "initialize", params: { kind: "vscode", workspaces: [t.ws] } });
+  const other = mkdtempSync(join(tmpdir(), "climber-fws2-"));
+  const win2 = t.sidecar.addClient("test", () => {});
+  await t.sidecar.handle(win2, { method: "initialize", params: { kind: "vscode", workspaces: [other] } });
+  const a = await t.newSession();
+  const b = ((await t.sidecar.handle(win2, { method: "session/new", params: { workspaceRoot: other } })) as any).session.id as string;
+  const phone = t.sidecar.addClient("relay", () => {});
+  t.sidecar.removeClient(win2);
+  await wait(60);
+  assert.equal(idle, 0, "one window is still open");
+  await assert.rejects(t.sidecar.handle(phone, { method: "session/prompt", params: { sessionId: b, text: "x" } }), /not open in VS Code/);
+  await t.sidecar.handle(phone, { method: "session/prompt", params: { sessionId: a, text: "x", wait: true } });
+  t.sidecar.removeClient(t.client);
+  await wait(60);
+  assert.equal(idle, 1, "exits after the last window");
+});
+
+test("runWithoutVsCode: no window needed, known folders stay usable from the phone", async () => {
+  let idle = 0;
+  const t = setup(new FnLlm(() => ({ content: "done" })), { sidecar: { onIdle: () => { idle++; }, idleGraceMs: 10, runWithoutEditor: true } });
+  await t.sidecar.handle(t.client, { method: "initialize", params: { kind: "vscode", workspaces: [t.ws] } });
+  t.sidecar.removeClient(t.client);
+  await wait(40);
+  assert.equal(idle, 0, "keeps running");
+  const phone = t.sidecar.addClient("relay", () => {});
+  const ws = (await t.sidecar.handle(phone, { method: "workspaces/list", params: {} })) as any;
+  assert.deepEqual(ws.workspaces.map((w: string) => w.toLowerCase()), [t.ws.toLowerCase()]);
+  const r = (await t.sidecar.handle(phone, { method: "session/new", params: { workspaceRoot: t.ws } })) as any;
+  const out = (await t.sidecar.handle(phone, { method: "session/prompt", params: { sessionId: r.session.id, text: "go", wait: true } })) as any;
+  assert.equal(out.text, "done");
+  await assert.rejects(t.sidecar.handle(phone, { method: "session/new", params: { workspaceRoot: join(tmpdir(), "never-opened") } }), /not available/);
+  // Remembered across restarts, plus folders from the config.
+  const extra = mkdtempSync(join(tmpdir(), "climber-fws3-"));
+  const again = createSidecar({ dataDir: t.dataDir, version: "0.3.0", build: "test", getLlm: async () => null, watcherIntervalMs: null, runWithoutEditor: true, workspaces: [extra] });
+  const p2 = again.addClient("relay", () => {});
+  const ws2 = (await again.handle(p2, { method: "workspaces/list", params: {} })) as any;
+  assert.deepEqual(ws2.workspaces.map((w: string) => w.toLowerCase()).sort(), [t.ws, extra].map((w) => w.toLowerCase()).sort());
+  // Off by default: the same data without the option only allows open windows.
+  const off = createSidecar({ dataDir: t.dataDir, version: "0.3.0", build: "test", getLlm: async () => null, watcherIntervalMs: null });
+  const p3 = off.addClient("relay", () => {});
+  assert.deepEqual(((await off.handle(p3, { method: "workspaces/list", params: {} })) as any).workspaces, []);
+});
+
+test("auto mode: the side model may approve ordinary commands, but never git commit/push", async () => {
+  const { createServer } = await import("node:http");
+  const judge = createServer((_q, r) => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify({ choices: [{ message: { content: "approve" } }] })); });
+  await new Promise<void>((r) => judge.listen(0, "127.0.0.1", () => r()));
+  const port = (judge.address() as any).port;
+  const llm = new FnLlm((_m, n) => (n === 0 ? { calls: [{ name: "run_shell", args: { command: "echo ok" } }] }
+    : n === 1 ? { calls: [{ name: "run_shell", args: { command: "git push origin main" } }] } : { content: "done" }));
+  const t = setup(llm, { answer: () => ({ approved: false }), sidecar: { sideModel: async () => ({ endpoint: `http://127.0.0.1:${port}/v1`, id: "judge", timeoutMs: 5000 }) } });
+  const id = await t.newSession();
+  await t.sidecar.handle(t.client, { method: "session/setMode", params: { sessionId: id, mode: "auto" } });
+  await t.prompt(id, "push it");
+  judge.close();
+  const asked = t.events.filter((e) => e.type === "approval").map((e: any) => e.approval.command);
+  assert.deepEqual(asked, ["git push origin main"], "only the push asked a human");
+  const ap = t.events.find((e) => e.type === "approval") as any;
+  assert.match(ap.approval.forceManual.join(" "), /git/);
+});
+
+test("a folder removed from a VS Code window is no longer open for the phone", async () => {
+  const t = setup(new FnLlm(() => ({ content: "hi" })));
+  const second = mkdtempSync(join(tmpdir(), "climber-fws4-"));
+  await t.sidecar.handle(t.client, { method: "initialize", params: { kind: "vscode", workspaces: [t.ws, second] } });
+  const phone = t.sidecar.addClient("relay", () => {});
+  await t.sidecar.handle(phone, { method: "session/new", params: { workspaceRoot: second } });
+  await t.sidecar.handle(t.client, { method: "initialize", params: { kind: "vscode", workspaces: [t.ws] } });
+  const ws = (await t.sidecar.handle(phone, { method: "workspaces/list", params: {} })) as any;
+  assert.deepEqual(ws.workspaces.map((w: string) => w.toLowerCase()), [t.ws.toLowerCase()]);
+  await assert.rejects(t.sidecar.handle(phone, { method: "session/new", params: { workspaceRoot: second } }), /not open in VS Code/);
+});
+
+test("ask_user: the turn ends with the question, the next message answers it", async () => {
+  const llm = new FnLlm((m, n) => {
+    if (n === 0) return { calls: [{ name: "ask_user", args: { question: "Which database?", options: ["SQLite", "Postgres"] } }] };
+    return { content: `ok, using ${lastUser(m)}` };
+  });
+  const t = setup(llm);
+  const id = await t.newSession();
+  await t.prompt(id, "set up storage");
+  const s = t.sidecar.store.get(id)!;
+  const q = s.items.find((i) => i.kind === "question") as any;
+  assert.equal(q.text, "Which database?");
+  assert.deepEqual(q.options, ["SQLite", "Postgres"]);
+  assert.equal(s.pendingQuestion, q.id);
+  assert.equal(llm.calls, 1, "no further model call after the question");
+  assert.equal(t.sidecar.agent.isBusy(id), false);
+  assert.equal(await t.prompt(id, "Postgres"), "ok, using Postgres");
+  assert.equal((s.items.find((i) => i.id === q.id) as any).answer, "Postgres");
+  assert.equal(s.pendingQuestion, undefined);
+  // The tool call got its result (history stays valid for the next request).
+  assert.ok(s.messages.some((m: any) => m.role === "tool" && /answer arrives/.test(String(m.content))));
+});
+
+test("undo: an applied edit is restored from its snapshot; later changes block the undo", async () => {
+  const llm = new FnLlm((m, n) => {
+    if (n === 0) return { calls: [{ name: "read_file", args: { path: "a.txt" } }] };
+    if (n === 1) return { calls: [{ name: "edit_file", args: { path: "a.txt", old_string: "one", new_string: "ONE" } }] };
+    if (n === 2) return { content: "edited" };
+    if (n === 3) return { calls: [{ name: "write_file", args: { path: "new.txt", content: "fresh\n" } }] };
+    if (n === 4) return { content: "created" };
+    return { content: `notes: ${lastUser(m).slice(0, 60)}` };
+  });
+  const t = setup(llm);
+  writeFileSync(join(t.ws, "a.txt"), "one\ntwo\n");
+  const id = await t.newSession();
+  await t.prompt(id, "edit a");
+  const s = t.sidecar.store.get(id)!;
+  const edit = s.items.find((i) => i.kind === "tool" && i.name === "edit_file") as any;
+  assert.ok(edit.undo, "the applied edit has a snapshot");
+  await t.sidecar.handle(t.client, { method: "edit/undo", params: { sessionId: id, itemId: edit.id } });
+  assert.equal(readFileSync(join(t.ws, "a.txt"), "utf8"), "one\ntwo\n");
+  assert.equal((s.items.find((i) => i.id === edit.id) as any).undone, true);
+  await assert.rejects(t.sidecar.handle(t.client, { method: "edit/undo", params: { sessionId: id, itemId: edit.id } }), /already undone/);
+
+  await t.prompt(id, "create one");
+  const created = [...s.items].reverse().find((i) => i.kind === "tool" && i.name === "write_file") as any;
+  writeFileSync(join(t.ws, "new.txt"), "changed by me\n");
+  await assert.rejects(t.sidecar.handle(t.client, { method: "edit/undo", params: { sessionId: id, itemId: created.id } }), /changed since/);
+  writeFileSync(join(t.ws, "new.txt"), "fresh\n");
+  await t.sidecar.handle(t.client, { method: "edit/undo", params: { sessionId: id, itemId: created.id } });
+  assert.equal(existsSync(join(t.ws, "new.txt")), false, "a created file is removed again");
+  // The model hears about the undo with the next message.
+  assert.match(await t.prompt(id, "next"), /notes: \[Climber: the user undid your change to new\.txt/);
+});
+
+test("git commit approval lists the staged files and is void if they change before it runs", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const cmd = "git -c user.name=t -c user.email=t@example.com commit -m first";
+  const llm = new FnLlm((_m, n) => (n % 2 === 0 ? { calls: [{ name: "run_shell", args: { command: cmd } }] } : { content: "done" }));
+  let sneak = false;
+  const t = setup(llm, { answer: () => {
+    if (sneak) { writeFileSync(join(t.ws, "b.txt"), "b"); execFileSync("git", ["add", "b.txt"], { cwd: t.ws }); }
+    return {};
+  } });
+  execFileSync("git", ["init", "-q"], { cwd: t.ws });
+  writeFileSync(join(t.ws, "a.txt"), "a");
+  execFileSync("git", ["add", "a.txt"], { cwd: t.ws });
+  const id = await t.newSession();
+  sneak = true;
+  await t.prompt(id, "commit");
+  const ap = t.events.find((e) => e.type === "approval") as any;
+  assert.match(ap.approval.detail, /Files in this commit \(1\):\nA\s+a\.txt/);
+  const row = t.sidecar.store.get(id)!.items.find((i) => i.kind === "tool" && i.name === "run_shell") as any;
+  assert.equal(row.status, "error");
+  assert.match(row.summary, /staged files or the push target changed/);
+  sneak = false;
+  await t.prompt(id, "commit again");
+  assert.match(execFileSync("git", ["log", "--oneline"], { cwd: t.ws, encoding: "utf8" }), /first/);
+});
+
+test("host access: off by default, per-session opt-in lifts the workspace boundary", async () => {
+  const outside = mkdtempSync(join(tmpdir(), "climber-out-"));
+  writeFileSync(join(outside, "secret.txt"), "outside content");
+  const target = join(outside, "secret.txt").replace(/\\/g, "/");
+  const llm = new FnLlm((m, n) => (n % 2 === 0 ? { calls: [{ name: "read_file", args: { path: target } }] } : { content: String(lastTool(m)?.content ?? "").slice(0, 60) }));
+  const t = setup(llm);
+  const id = await t.newSession();
+  assert.match(await t.prompt(id, "read it"), /outside the workspace/);
+  const r = (await t.sidecar.handle(t.client, { method: "session/setHostAccess", params: { sessionId: id, on: true } })) as any;
+  assert.equal(r.session.hostAccess, true);
+  assert.match(await t.prompt(id, "read it now"), /outside content/);
+  await t.sidecar.handle(t.client, { method: "session/setHostAccess", params: { sessionId: id, on: false } });
+  assert.equal(t.sidecar.store.get(id)!.hostAccess, undefined);
+  assert.match(await t.prompt(id, "and again"), /outside the workspace/);
+});
+
+test("subagentMode continue: the main agent goes on, the report arrives later as a wake-up", async () => {
+  const llm = new FnLlm((m) => {
+    if (isSub(m)) return { content: "sub report: found 3 files" };
+    const u = lastUser(m);
+    if (/Background subagent finished/.test(u)) return { content: `main got: ${/found \d files/.exec(u)?.[0]}` };
+    if (lastTool(m)) return { content: "main continues" };
+    return { calls: [{ name: "spawn_subagent", args: { task: "count files" } }] };
+  });
+  (llm.info as any).subagentMode = "continue";
+  const t = setup(llm);
+  const id = await t.newSession();
+  assert.equal(await t.prompt(id, "research"), "main continues");
+  for (let i = 0; i < 200 && !t.events.some((e) => e.type === "turn-end" && /main got/.test(e.text)); i++) await wait(10);
+  const end = t.events.filter((e) => e.type === "turn-end").pop() as any;
+  assert.equal(end.text, "main got: found 3 files");
+  const row = t.sidecar.store.get(id)!.items.find((i) => i.kind === "tool" && i.name === "spawn_subagent") as any;
+  assert.equal(row.status, "ok");
+  assert.match(row.summary, /sub report/);
+});
+
+test("subagentMode wait (default): the main agent gets the report as the tool result", async () => {
+  const llm = new FnLlm((m) => (isSub(m) ? { content: "sub report" } : lastTool(m) ? { content: `main: ${String(lastTool(m)!.content).slice(0, 40)}` } : { calls: [{ name: "spawn_subagent", args: { task: "x" } }] }));
+  const t = setup(llm);
+  const id = await t.newSession();
+  assert.equal(await t.prompt(id, "go"), "main: Subagent report:\nsub report");
+});
+
+test("protocol: a client older than the previous protocol is refused with an update hint", async () => {
+  const t = setup(new FnLlm(() => ({ content: "hi" })));
+  const c = t.sidecar.addClient("test", () => {});
+  await assert.rejects(t.sidecar.handle(c, { method: "initialize", params: { kind: "vscode", protocol: 1 } }), /update the Climber extension/);
+  const ok = (await t.sidecar.handle(c, { method: "initialize", params: { kind: "vscode" } })) as any; // no number = protocol 2
+  assert.equal(typeof ok.protocol, "number");
+  await assert.rejects(t.sidecar.handle(c, { method: "no/such" }), /may be older than this client/);
+});
+
+test("attach_image: a workspace image is shown in the chat and to a vision model", async () => {
+  let sawImage = false;
+  const llm = new FnLlm((m, n) => {
+    if (n === 0) return { calls: [{ name: "attach_image", args: { path: "shots/start.png", caption: "Start screen" } }] };
+    if (n === 1) { sawImage = m.some((x: any) => Array.isArray(x.content) && x.content.some((p: any) => p.type === "image_url")); return { calls: [{ name: "attach_image", args: { path: "notes.txt" } }] }; }
+    if (n === 2) return { calls: [{ name: "attach_image", args: { path: "../outside.png" } }] };
+    return { content: "done" };
+  });
+  (llm.info as any).vision = true;
+  const t = setup(llm);
+  const { mkdirSync } = await import("node:fs");
+  mkdirSync(join(t.ws, "shots"));
+  const png = Buffer.from("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d4944415478da63f8cfc0f01f0005000201f5a6b3f60000000049454e44ae426082", "hex");
+  writeFileSync(join(t.ws, "shots", "start.png"), png);
+  writeFileSync(join(t.ws, "notes.txt"), "x");
+  const id = await t.newSession();
+  await t.prompt(id, "show me");
+  const rows = t.sidecar.store.get(id)!.items.filter((i) => i.kind === "tool" && i.name === "attach_image") as any[];
+  assert.match(rows[0].image, /^data:image\/png;base64,/);
+  assert.match(rows[0].summary, /Start screen/);
+  assert.ok(sawImage, "the vision model got the image");
+  assert.equal(rows[1].status, "error"); assert.match(rows[1].summary, /PNG, JPEG/);
+  assert.equal(rows[2].status, "error"); assert.match(rows[2].summary, /outside the workspace/);
+});
+
+test("system prompt: ask_user on ambiguity, attach_image, Windows path hint", async () => {
+  const { buildSystemPrompt } = await import("../prompt.js");
+  const p = buildSystemPrompt({ workspaceRoot: mkdtempSync(join(tmpdir(), "climber-p-")), modelId: "m", skills: [], memory: "", summary: null } as any);
+  assert.match(p, /ask with ask_user/);
+  assert.match(p, /attach_image/);
+  if (process.platform === "win32") assert.match(p, /Windows programs you start from it/);
+});

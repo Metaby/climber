@@ -1,0 +1,141 @@
+# Climber protocol
+
+How the parts of Climber talk to each other, for anyone who wants to build another client (an
+editor plugin, a terminal UI, a bot) or check what goes over the wire. Climber uses its own small
+protocol instead of ACP (Agent Client Protocol): it carries things ACP has no words for, such as
+per-change approvals, the status panel, timers and watchers, model switching and the phone link.
+An ACP adapter on top of this protocol would be a welcome contribution.
+
+```
+editor ──pipe (NDJSON RPC)── sidecar ──WebSocket (dial-out)── relay ──WebSocket── phone
+                                                               └─HTTP── model engines, MCP servers
+```
+
+## Versions
+
+Every part carries a protocol number (`PROTOCOL`, now **3**) and accepts the previous one
+(`MIN_PROTOCOL`, now **2**; clients of protocol 2 send no number). Upgrade the relay first.
+
+| Link | Client sends | On mismatch |
+|---|---|---|
+| editor → sidecar | `initialize` param `protocol` | too old: error "update the Climber extension" |
+| sidecar → relay | header `x-climber-protocol` | relay closes the socket with code **4426** and what to update |
+| phone → relay | query `proto` on `/phone-ws` | code **4426**, message `{type:"outdated"}`: reload the app |
+
+The relay tells phones the lowest protocol among connected laptops (`{type:"sidecar", protocol}`)
+so a phone can say when the laptop runs an older Climber. The constants live in
+`sidecar/src/protocol.ts`, `relay/src/protocol.ts`, `extension/src/client.ts` and `phone/app.js`;
+a relay test keeps them equal.
+
+## Editor ↔ sidecar
+
+**Transport:** Windows named pipe `\\.\pipe\climber-sidecar`, elsewhere the Unix socket
+`~/.climber/sidecar.sock` (`CLIMBER_PIPE` overrides). One JSON object per line (NDJSON), UTF-8.
+No authentication: only the same user's processes can write to the pipe.
+
+**Requests** `{"id": 1, "method": "session/new", "params": {...}}` →
+**responses** `{"id": 1, "result": {...}}` or `{"id": 1, "error": {"message": "..."}}`.
+
+**Notifications** from the sidecar (no `id`):
+
+- `{"method": "event", "params": {"sessionId": "...", ...event}}`: a session event (below).
+- `{"method": "model", "params": {"model": {...} | null}}`: the served model changed.
+
+**Handshake:** `initialize {clientVersion, protocol, kind: "vscode", workspaces: [folder, ...]}` →
+`{version, build, protocol, model, relayProblem}`. Send it again when the window's folder list
+changes (it replaces the list). `kind: "vscode"` marks an editor window: the phone may only use
+folders an editor window has open, and the sidecar exits 20 s after the last editor window
+disconnects (unless `runWithoutVsCode` is set). A client gets events for every session it
+created or opened (`session/open`), and list changes (`meta` events) for all sessions.
+
+### Methods
+
+| Method | Params | Result / notes |
+|---|---|---|
+| `ping` | | `{pong, version, build, protocol}` |
+| `initialize` | see above | |
+| `sidecar/shutdown` | | editor only; pauses running turns and exits |
+| `workspaces/list` | | folders the phone may use |
+| `model/info` | | `{model, sideModel, relay}` |
+| `model/list` | `fresh?` | engines from the relay gateway |
+| `model/switch` | `name` | refused while any agent works; returns `{ok, model, test}` after a quick test |
+| `model/test` | | the quick test alone |
+| `session/list` | `workspaceRoot?, includeArchived?, archivedOnly?` | `{sessions: [meta + busy, open]}` |
+| `session/new` | `workspaceRoot, approvalMode?` | `{session, legacyFiles}` |
+| `session/open` | `sessionId` | `{session, items, status, panel, approvals, workspaceOpen, watchers, queuedWakes}`; subscribes |
+| `session/close` | `sessionId` | unsubscribes |
+| `session/prompt` | `sessionId, text, wait?` | starts a turn (`wait`: resolves with the final text) |
+| `session/cancel` | `sessionId` | stops the turn and its subagents |
+| `session/status` | `sessionId` | |
+| `session/setMode` | `sessionId, mode: "manual" \| "auto"` | clients confirm before `auto` |
+| `session/setHostAccess` | `sessionId, on` | clients confirm before turning it on |
+| `session/setStatusInterval` | `sessionId, minutes` | 0 = off |
+| `session/rename` | `sessionId, title` | |
+| `session/archive` / `session/restore` | `sessionId` | restore: editor only |
+| `session/clear` | `sessionId` | archives it, returns the fresh session in the same folder |
+| `session/delete` | `sessionId` | removes it locally and from the relay mirror |
+| `session/compact` | `sessionId` | |
+| `session/context` | `sessionId` | system prompt and loaded files (`/belay`) |
+| `session/watchers`, `watcher/cancel` | `sessionId` / `id` | |
+| `approval/respond` | `id, approved, contentHash?, hunks?` | first answer wins; `hunks`: which changes of an edit to apply |
+| `edit/undo` | `sessionId, itemId` | restore a file from the snapshot taken before that write |
+| `memory/get`, `memory/set` | `content` | the shared memory file |
+| `audit/list` | `limit?` | |
+| `pairing/issue`, `devices/list`, `devices/revoke` | | editor only |
+
+### Session events
+
+| `type` | Fields | Meaning |
+|---|---|---|
+| `item` | `item` | a transcript item was added or changed (same `id` = replace) |
+| `delta` | `id, field, text` | streamed text appended to an item's `text` or `detail` |
+| `status` | `status {busy, phase, line, ctx, tokPerSec, model}` | |
+| `approval` | `approval` | an approval is waiting (see below) |
+| `approval-done` | `id, decision, by` | |
+| `meta` | `session` | title, mode, host access, archived; `session.deleted` when deleted |
+| `panel` | `entries` | the status panel |
+| `turn-end` | `text, ok` | |
+
+Transcript items (`kind`): `user`, `assistant`, `thinking`, `notice` (`level`), `question`
+(`text, options?, answer?`: the agent's `ask_user`; the next user message answers it) and `tool`
+(`name, title, status, summary, detail?, command?, path?, diff?, image?, subagent?, undo?, undone?`).
+
+Approvals: `{id, sessionId, toolItemId, kind: "edit"|"shell"|"mcp"|"screenshot"|"status", title,
+summary, command?, path?, diff?, hunks?, oldContent?, newContent?, detail?, forceManual?,
+contentHash, createdAtMs, expiresAtMs}`. They expire after 5 minutes. `contentHash` covers what is
+approved (command, path, new content, detail such as the files of a git commit); a client may
+send it back so a stale card cannot approve changed content.
+
+## Sidecar ↔ relay
+
+The sidecar dials out: `GET /dial-ws?id=<laptop id>&host=<name>` upgraded to a WebSocket, with
+headers `x-climber-protocol` and, from outside the LAN, `x-climber-key` (the relay key, which the
+sidecar receives over the LAN; `?key=` in the URL still works for protocol 2 sidecars and will be
+dropped). JSON messages:
+
+- relay → sidecar: `relay-hello {version, protocol}`; `forward {requestId, method, params}` (a
+  phone request: the sidecar runs it like an editor request, with phone rules, and answers
+  `forward-result {requestId, result | error}`); `api-result {requestId, result | error}`;
+  `model-switched {name}`.
+- sidecar → relay: `event {sessionId, event}` (broadcast to phones; approvals and questions
+  trigger Web Push); `api {requestId, method, params}` for relay services: `relay/key`,
+  `sessions/register`, `history/put|list|get|delete`, `memory/get|set`, `journal/append`,
+  `audit/append|list`, `mcp/tools|call`, `models/list|switch`, `pair/issue`, `devices/list|revoke`,
+  `push/send`. On the LAN the same calls work as `POST /api {method, params}`.
+
+Model gateway (OpenAI-compatible, LAN or `x-climber-key`): `/gateway/v1/*` (the active engine),
+`/gateway/props`, `/gateway/side/v1/*` (the side model), `/gateway/models`.
+
+## Phone ↔ relay
+
+- Pairing: `POST /pair/redeem {token, name}` → `{secret}` (one-time token from the QR code).
+- `GET /phone-ws?device=<secret>&proto=<n>` (WebSocket). Messages from the phone:
+  `phone-request {requestId, method, params}` → `phone-result {requestId, result | error}`; the
+  relay forwards to the laptop that owns the session (lists are merged across laptops). From the
+  relay: `phone-hello`, `sidecar {online, protocol}`, `event {sessionId, event}`, `outdated`,
+  `unpaired`.
+- Phones may call the session methods above except editor-only ones, and only for folders an
+  editor window has open (or, with `runWithoutVsCode`, folders an editor has opened before).
+- HTTP with header `x-climber-device: <secret>`: `/me`, `/history`, `/history/<id>` (read-only
+  mirror while the laptop is offline), `POST /push/subscribe`; `/vapid` for the push key.
+- Close codes: 4401 not paired / revoked, 4426 protocol mismatch.

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#27303a">
+<title>Climber</title>
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
+<link rel="icon" href="/favicon.png" type="image/png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Climber">
+<link rel="stylesheet" href="chat.css">
+<style>
+  #drawer { position: fixed; inset: 0 auto 0 0; width: min(320px, 86vw); z-index: 10; background: var(--panel); border-right: 1px solid var(--border);
+    transform: translateX(-105%); transition: transform .2s ease; display: flex; flex-direction: column; }
+  #drawer.open { transform: none; }
+  #drawer .top { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-bottom: 1px solid var(--border); font-weight: 600; }
+  #drawer .list { flex: 1; overflow-y: auto; }
+  #drawer .ws { padding: 12px 14px 4px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; display: flex; align-items: center; gap: 8px; }
+  #drawer .ws .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #drawer .ws button { text-transform: none; letter-spacing: 0; font-size: 12px; padding: 2px 9px; }
+  #drawer .item { padding: 9px 8px 9px 14px; cursor: pointer; border-left: 3px solid transparent; display: flex; flex-wrap: wrap; align-items: center; }
+  #drawer .item .main { flex: 1; min-width: 0; }
+  #drawer .item .more { flex: none; background: none; border: 0; color: var(--muted); font-size: 20px; line-height: 1; padding: 4px 10px; cursor: pointer; border-radius: 6px; }
+  #drawer .item .more:hover { background: var(--panel2); }
+  #drawer .item .acts { display: none; width: 100%; gap: 8px; padding: 8px 0 2px; }
+  #drawer .item.acting .acts { display: flex; }
+  #drawer .item .acts .c-btn { padding: 5px 12px; font-size: 13px; }
+  #drawer .item.sel { background: var(--panel2); border-left-color: var(--accent); }
+  #drawer .item .t { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #drawer .item .s { font-size: 11px; color: var(--faint); }
+  #drawer .item .busy { color: var(--accent); }
+  #drawer .foot { padding: 10px 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+  #drawer .foot .reload { font: inherit; color: var(--warn); background: none; border: 1px solid var(--warn); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
+  #scrim { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 9; display: none; }
+  #scrim.show { display: block; }
+  #app { display: flex; flex-direction: column; height: 100dvh; }
+  #drawer .arch summary { padding: 12px 14px 4px; font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; cursor: pointer; }
+  #pair { position: fixed; inset: 0; z-index: 30; background: var(--bg); display: none; align-items: center; justify-content: center; padding: 24px; text-align: center; }
+  #pair.show { display: flex; }
+  #pair .box { max-width: 360px; }
+  #pair h2 { margin: 12px 0 8px; font-size: 18px; }
+  #pair p { color: var(--muted); }
+  #pair code { background: var(--panel2); padding: 2px 6px; border-radius: 4px; color: var(--text); }
+  #pair-why { color: var(--warn); }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<nav id="drawer">
+  <div class="top"><span id="dlogo"></span><span>Climber</span></div>
+  <div class="list" id="list"></div>
+  <div class="foot" id="foot">laptop: …</div>
+</nav>
+<div id="scrim"></div>
+<div id="pair"><div class="box">
+  <svg width="64" height="64" viewBox="0 0 24 24" aria-hidden="true"><path d="M1.5 21 8.6 7.2l3.3 5.9 2.6-4.1L22.5 21z" fill="#7fb3d5"/><path d="M8.6 7.2 10.7 11 8.9 12.6 7.4 9.6z" fill="#d9e1ea"/></svg>
+  <h2>Pair this phone</h2>
+  <p>In VS Code run <code>Climber: Pair Phone</code> and scan the QR code with this phone's camera.</p>
+  <p id="pair-why"></p>
+</div></div>
+<script src="chat-ui.js"></script>
+<script src="app.js"></script>
+<script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js", { scope: "/" });</script>
+</body>
+</html>
