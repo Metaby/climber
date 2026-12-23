@@ -599,3 +599,18 @@ test("undo a subagent's edit from the parent's row; the main agent is told", asy
   assert.equal((t.sidecar.store.get(id)!.items.find((i) => i.id === row.id) as any).subEdits[0].undone, true);
   assert.equal(await t.prompt(id, "anything else?"), "noted the undo");
 });
+
+test("diagnostics: clients/list shows each connection and its folders; devices learn the window count", async () => {
+  const lines: string[] = [];
+  const t = setup(new FnLlm(() => ({ content: "hi" })), { sidecar: { log: (...a: unknown[]) => lines.push(a.join(" ")) } });
+  await t.sidecar.handle(t.client, { method: "initialize", params: { kind: "vscode", workspaces: [t.ws] } });
+  const fileOnly = t.sidecar.addClient("test", () => {});
+  await t.sidecar.handle(fileOnly, { method: "initialize", params: { kind: "vscode", workspaces: [] } });
+  const r = (await t.sidecar.handle(fileOnly, { method: "clients/list", params: {} })) as any;
+  assert.deepEqual(r.clients.filter((c: any) => c.kind === "vscode").map((c: any) => c.folders.length).sort(), [0, 1]);
+  assert.ok(lines.some((l) => /connected with 0 folder\(s\) \(a window without a folder/.test(l)));
+  t.sidecar.removeClient(t.client);
+  assert.ok(lines.some((l) => /disconnected \(1 folder\(s\)\); now 1 VS Code window\(s\), folders: none/.test(l)));
+  const ws = (await t.sidecar.handle(t.sidecar.addClient("relay", () => {}), { method: "workspaces/list", params: {} })) as any;
+  assert.equal(ws.editors, 1); assert.deepEqual(ws.workspaces, []);
+});

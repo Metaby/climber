@@ -24,6 +24,8 @@ export type ClientKind = "vscode" | "relay" | "mcp" | "test";
 export interface Client {
   id: string;
   kind: ClientKind;
+  /** When it connected (diagnostics). */
+  since?: number;
   /** Session ids this client follows, or "all" (relay: devices see every session). */
   subs: Set<string> | "all";
   workspaces: Set<string>;
@@ -69,6 +71,8 @@ export interface SidecarOptions {
   watcherIntervalMs?: number | null;
   /** Why the relay refused this sidecar (protocol mismatch), for the clients. */
   relayProblem?: () => string | null;
+  /** Diagnostics log (window connects/disconnects with their folders). */
+  log?: (...a: unknown[]) => void;
 }
 
 export interface Sidecar {
@@ -244,6 +248,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
           if (client.kind === "vscode") pauseClosed(before.filter((w) => ![...client.workspaces].some((x) => norm(x) === norm(w))), "the folder was removed from VS Code");
         }
         if (client.kind === "vscode") {
+          opts.log?.(`VS Code window ${client.id} connected with ${client.workspaces.size} folder(s)${client.workspaces.size ? "" : " (a window without a folder: devices cannot use it)"}; now ${describe()}`);
           everHadEditor = true;
           remember(client.workspaces);
           if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
@@ -254,6 +259,13 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         return { version: opts.version, build: opts.build, protocol: PROTOCOL, model, relayProblem: opts.relayProblem?.() ?? null };
       }
       case "sidecar/shutdown": vscodeOnly(client, "the sidecar is restarted"); setTimeout(() => shutdown(), 50); return { ok: true };
+      case "clients/list": {
+        // Diagnostics: who is connected (e.g. why devices see no open folder).
+        return {
+          clients: [...clients].map((x) => ({ id: x.id, kind: x.kind, since: x.since, folders: [...x.workspaces] })),
+          openWorkspaces: openWorkspaces().filter((w) => w !== "*"), runWithoutVsCode: Boolean(opts.runWithoutEditor),
+        };
+      }
       case "workspaces/list": return { workspaces: openWorkspaces().filter((w) => w !== "*"), editors: editorCount(), runWithoutVsCode: Boolean(opts.runWithoutEditor) };
       case "model/info": {
         const llm = await getLlm(true).catch(() => null);
@@ -452,7 +464,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   }
 
   function addClient(kind: ClientKind, sendEvent: Client["sendEvent"]): Client {
-    const c: Client = { id: `c${++clientSeq}`, kind, subs: kind === "relay" ? "all" : new Set(), workspaces: new Set(), sendEvent };
+    const c: Client = { id: `c${++clientSeq}`, kind, since: Date.now(), subs: kind === "relay" ? "all" : new Set(), workspaces: new Set(), sendEvent };
     clients.add(c);
     return c;
   }
@@ -466,8 +478,14 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
     }
   }
 
+  const describe = () => {
+    const ed = [...clients].filter((x) => x.kind === "vscode");
+    return `${ed.length} VS Code window(s), folders: ${openWorkspaces().filter((w) => w !== "*").map((w) => w.split(/[\\/]/).pop()).join(", ") || "none"}`;
+  };
+
   function removeClient(c: Client): void {
     if (!clients.delete(c)) return;
+    if (c.kind === "vscode") opts.log?.(`VS Code window ${c.id} disconnected (${[...c.workspaces].length} folder(s)); now ${describe()}`);
     if (c.kind !== "vscode") return;
     if (opts.runWithoutEditor) return; // keep running: nothing is paused, the sidecar stays up
     pauseClosed([...c.workspaces], "VS Code was closed");

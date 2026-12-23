@@ -65,6 +65,7 @@ export async function main(): Promise<void> {
     maxParallelSubagents: cfg.maxParallelSubagents,
     compactionPct: cfg.compactionThreshold,
     onIdle: exit,
+    log,
     relayProblem: () => relayProblem,
     runWithoutEditor: cfg.runWithoutVsCode === true,
     workspaces: Array.isArray(cfg.workspaces) ? cfg.workspaces.filter((w) => typeof w === "string") : undefined,

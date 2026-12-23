@@ -206,10 +206,13 @@
     const workspaces = wsInfo.workspaces || [];
     // Laptop online but no VS Code window connected: nothing can start or continue; say why.
     noEditor = wsInfo.editors === 0 && !wsInfo.runWithoutVsCode;
+    const noFolder = !noEditor && wsInfo.editors > 0 && !workspaces.length && !wsInfo.runWithoutVsCode;
     setOnline();
-    if (noEditor) {
+    if (noEditor || noFolder) {
       const note = document.createElement("div"); note.className = "ws warn";
-      note.textContent = "No VS Code window is connected on the laptop. Open VS Code there (or run \u201cDeveloper: Reload Window\u201d) to start or continue chats; until then chats are read-only.";
+      note.textContent = noEditor
+        ? "No VS Code window is connected on the laptop. Open VS Code there (or run \u201cDeveloper: Reload Window\u201d) to start or continue chats; until then chats are read-only."
+        : `${wsInfo.editors} VS Code window(s) are connected, but none has a project folder open (windows showing single files don't count). Open the folder in VS Code, or reload its window, to start or continue chats.`;
       list.appendChild(note);
     }
     const groups = new Map();
