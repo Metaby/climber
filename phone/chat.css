@@ -184,6 +184,15 @@ button { font: inherit; color: inherit; }
 .c-panel .ph { flex: none; color: var(--accent); font-weight: 600; }
 .c-panel .tx { flex: 1; min-width: 0; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .c-panel .at { flex: none; color: var(--faint); font-size: 11px; }
+.c-panel .bar { height: 3px; margin: 5px 0 1px; border-radius: 2px; background: rgba(127, 179, 213, .18); overflow: hidden; }
+.c-panel .bar > div { height: 100%; background: var(--accent); border-radius: 2px; transition: width .6s ease; }
+/* A running status timer: a slow pulse so the bar is not overlooked; a fresh result flashes once. */
+.c-panel.live { animation: c-panel-pulse 3.2s ease-in-out infinite; box-shadow: inset 3px 0 0 var(--accent); }
+@keyframes c-panel-pulse { 0%, 100% { background-color: #22303d; box-shadow: inset 3px 0 0 rgba(127, 179, 213, .45); } 50% { background-color: #2f4d68; box-shadow: inset 3px 0 0 var(--accent); } }
+.c-panel.flash { animation: c-panel-flash 1.4s ease-out 1, c-panel-pulse 3.2s ease-in-out 1.4s infinite; }
+@keyframes c-panel-flash { 0% { background-color: #3a5f7d; } 100% { background-color: #22303d; } }
+.c-panel:not(.live).flash { animation: c-panel-flash 1.4s ease-out 1; }
+@media (prefers-reduced-motion: reduce) { .c-panel.live, .c-panel.flash { animation: none; } }
 .c-panel .hist { display: none; margin-top: 6px; max-height: 220px; overflow-y: auto; }
 .c-panel.open .hist { display: block; }
 .c-panel.open .top .tx { white-space: normal; }

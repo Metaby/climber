@@ -312,7 +312,7 @@ class SessionsProvider implements vscode.TreeDataProvider<any> {
     const when = new Date(s.updatedAtMs);
     const time = dayGroup(s.updatedAtMs).key === "today" || dayGroup(s.updatedAtMs).key === "yesterday"
       ? when.toLocaleTimeString([], { timeStyle: "short" }) : when.toLocaleDateString([], { dateStyle: "short" });
-    item.description = [waitingText(s), s.model, time].filter(Boolean).join(" · ");
+    item.description = [waitingText(s), time].filter(Boolean).join(" · "); // the model is in the tooltip (it crowded the title out)
     item.tooltip = new vscode.MarkdownString([`**${s.title}**`, waitingText(s) && `_${waitingText(s)}_`, s.model && `Model: ${s.model}`, `\`${s.id}\``, s.workspaceRoot, s.snippet && `> ${s.snippet}`].filter(Boolean).join("\n\n"));
     item.iconPath = s.waiting === "approval" ? new vscode.ThemeIcon("bell-dot", new vscode.ThemeColor("charts.yellow"))
       : s.waiting === "question" ? new vscode.ThemeIcon("question", new vscode.ThemeColor("charts.blue"))
@@ -338,7 +338,7 @@ class StatusProvider implements vscode.TreeDataProvider<any> {
       const s = parent.chat;
       return [
         ...s.timers.map((t: any) => ({ timerOf: s, t })),
-        ...s.entries.slice().reverse().map((e: any) => ({ entryOf: s, e })),
+        ...s.entries.slice(-5).reverse().map((e: any) => ({ entryOf: s, e })),
       ];
     }
     if (parent) return [];
@@ -354,7 +354,7 @@ class StatusProvider implements vscode.TreeDataProvider<any> {
       const last = s.entries[s.entries.length - 1];
       const item = new vscode.TreeItem(s.title, vscode.TreeItemCollapsibleState.Collapsed);
       item.id = `status-${s.id}`;
-      item.description = last ? `${last.text} · ${hm(last.at)}` : s.timers.length ? "timer running" : "";
+      item.description = last ? `${typeof last.progress === "number" ? `${Math.round(last.progress * 10) / 10} % · ` : ""}${hm(last.at)}` : s.timers.length ? "timer running" : "";
       item.tooltip = new vscode.MarkdownString([`**${s.title}**`, ...s.entries.slice(-5).reverse().map((e: any) => `${hm(e.at)} · ${e.phase}: ${e.text}`)].join("\n\n"));
       item.iconPath = s.waiting ? new vscode.ThemeIcon("bell-dot", new vscode.ThemeColor("charts.yellow"))
         : new vscode.ThemeIcon(s.timers.length ? "watch" : s.busy ? "loading~spin" : "pulse");
@@ -364,17 +364,18 @@ class StatusProvider implements vscode.TreeDataProvider<any> {
     }
     if (x.timerOf) {
       const t = x.t;
-      const item = new vscode.TreeItem(`every ${t.everyMin} min: ${t.task.split("\n")[0]}`, vscode.TreeItemCollapsibleState.None);
+      const item = new vscode.TreeItem(t.label || t.task.split("\n")[0], vscode.TreeItemCollapsibleState.None);
       item.id = `timer-${t.id}`;
-      item.description = `${t.checks} check(s)${t.skipped ? `, ${t.skipped} skipped` : ""} · until ${hm(t.until)}`;
+      item.description = `every ${t.everyMin} min · ${t.checks} check(s)${t.skipped ? `, ${t.skipped} skipped` : ""} · until ${hm(t.until)}`;
       item.tooltip = `${t.task}\n\nNext check ${t.nextAt ? hm(t.nextAt) : "?"}; checks are skipped while the chat works.`;
       item.iconPath = new vscode.ThemeIcon("watch");
       item.contextValue = "statusTimer";
       return item;
     }
     const e = x.e;
-    const item = new vscode.TreeItem(`${hm(e.at)}  ${e.text}`, vscode.TreeItemCollapsibleState.None);
-    item.description = e.phase;
+    const item = new vscode.TreeItem(e.text, vscode.TreeItemCollapsibleState.None);
+    item.description = `${hm(e.at)} · ${e.phase.replace(/^⏰\s*/, "")}`;
+    item.iconPath = new vscode.ThemeIcon(e.phase.startsWith("⏰") ? "watch" : "note");
     item.tooltip = `${e.phase}\n${e.text}`;
     item.command = { command: "climber.openChat", title: "Open", arguments: [x.entryOf.id] };
     return item;

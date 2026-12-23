@@ -208,3 +208,8 @@
 - A third approval mode, **allow all** (`/allowall`, or the mode chip, which now opens a picker):
   everything runs without asking, also outside paths, installs, git commit/push and killing by
   name; only Climber's own settings (`~/.climber`, also via commands) and failed hooks still ask.
+- Status display: timers have a short name (agent's `label`, or derived from the task); checks
+  answer in one short line, key number first; a percentage becomes a progress bar. The status bar
+  pulses slowly while the chat has a running timer and flashes on a new result. The agent's
+  `update_status` and `status_timer` calls are not shown as chat rows (the panel and the timer's
+  row show them).

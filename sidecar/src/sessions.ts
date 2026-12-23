@@ -34,7 +34,28 @@ export type TranscriptItem =
       subEdits?: { sessionId: string; itemId: string; summary: string; undone?: boolean }[];
     };
 
-export interface StatusEntry { at: number; phase: string; text: string; }
+export interface StatusEntry {
+  at: number; phase: string; text: string;
+  /** Progress in percent when the text names one (shown as a bar). */
+  progress?: number;
+}
+
+/** The first percentage in a status text (0–100), for a progress bar. */
+export function progressOf(text: string): number | undefined {
+  const m = /(\d{1,3}(?:[.,]\d+)?)\s?%/.exec(text);
+  if (!m) return undefined;
+  const v = Number(m[1].replace(",", "."));
+  return v >= 0 && v <= 100 ? v : undefined;
+}
+
+/** A short name for a timer from its task: the first words, at most about 32 characters. */
+export function shortLabel(task: string): string {
+  const first = task.split("\n")[0].replace(/^(please\s+)?(check|report|watch|monitor)\s+(on\s+)?(the\s+)?/i, "").replace(/[.:;,!?](\s.*)?$/, "").trim();
+  const base = first || task.trim();
+  if (base.length <= 32) return base.charAt(0).toUpperCase() + base.slice(1);
+  const cut = base.slice(0, 32).replace(/\s+\S*$/, "");
+  return (cut || base.slice(0, 32)).charAt(0).toUpperCase() + (cut || base.slice(0, 32)).slice(1) + "…";
+}
 
 export interface SessionMeta {
   id: string;

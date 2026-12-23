@@ -3,7 +3,7 @@ import { basename, extname, join, resolve } from "node:path";
 import { contentText, type ChatMessage, type ContentPart, type Llm, type StreamResult } from "./llm.js";
 import type { Journal } from "./journal.js";
 import { Approvals, type Decision, type PendingApproval } from "./approvals.js";
-import { meta, transcriptText, type Session, type SessionMeta, type SessionStore, type StatusEntry, type TranscriptItem } from "./sessions.js";
+import { meta, progressOf, shortLabel, transcriptText, type Session, type SessionMeta, type SessionStore, type StatusEntry, type TranscriptItem } from "./sessions.js";
 import { prepareCall, toolSpecs, Workspace, type ApprovalInfo, type ExtraTool, type PreparedCall, type ToolHost, type ToolOutput } from "./tools.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { loadSkills } from "./skills.js";
@@ -449,7 +449,7 @@ export class Agent {
   private statusRuns = new Set<string>();
 
   /** A repeating status check (agent tool or /timer): one row in the chat shows its latest result. */
-  async createStatusTimer(s: Session, o: { everyMin: number; forMin?: number; task: string; by: "agent" | "user" }): Promise<Watch> {
+  async createStatusTimer(s: Session, o: { everyMin: number; forMin?: number; task: string; label?: string; by: "agent" | "user" }): Promise<Watch> {
     const watchers = this.d.watchers;
     if (!watchers) throw new Error("timers are not available");
     const task = o.task.trim().slice(0, 1000);
@@ -457,10 +457,11 @@ export class Agent {
     const everyMs = Math.max(MIN_STATUS_EVERY_MS, Math.round((Number.isFinite(o.everyMin) ? o.everyMin : 1) * 60_000));
     const forMs = Math.min(1440, Math.max(1, Number.isFinite(o.forMin as number) ? (o.forMin as number) : 120)) * 60_000;
     const now = Date.now();
-    const w = await watchers.add({ sessionId: s.id, kind: "timer", target: `every ${everyMs / 60_000} min`, note: task, fireAt: now + everyMs, everyMs, status: true, until: now + forMs, by: o.by, checks: 0 });
+    const label = (o.label ?? "").trim().slice(0, 40) || shortLabel(task);
+    const w = await watchers.add({ sessionId: s.id, kind: "timer", target: `every ${everyMs / 60_000} min`, note: task, fireAt: now + everyMs, everyMs, status: true, until: now + forMs, by: o.by, checks: 0, label });
     const row = this.addItem(s, {
-      id: newId("tool"), kind: "tool", at: now, name: "status_timer", title: `⏰ every ${everyMs / 60_000} min`,
-      status: "ok", summary: `${task.split("\n")[0].slice(0, 80)} · first check at ${new Date(now + everyMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
+      id: newId("tool"), kind: "tool", at: now, name: "status_timer", title: `⏰ ${label}`,
+      status: "ok", summary: `every ${everyMs / 60_000} min · first check at ${new Date(now + everyMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`,
       detail: `Task: ${task}\nUntil ${new Date(now + forMs).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}; results also go to the status panel.\n\n`,
       timer: { id: w.id, everyMin: everyMs / 60_000, until: w.until, task },
     }) as ToolItem;
@@ -519,9 +520,10 @@ export class Agent {
     const run: Run = { abort: new AbortController(), status: { busy: true, phase: "thinking", line: "status check…", ctx: this.ctx(0), tokPerSec: null, model: this.lastModel?.id ?? null } };
     this.runs.set(child.id, run);
     if (row) { row.status = "running"; this.updateItem(parent, row); }
-    const prompt = `[Status check from your timer ${w.id} (every ${(w.everyMs ?? 60_000) / 60_000} min) — not typed by the user. Task: ${w.note}\n`
-      + `Do only this check: use tools if needed, start nothing new, change nothing. Then answer with ONE short line for the status panel, `
-      + `e.g. "Download qwen5.gguf: 62 % (18.4 of 29.7 GB), 3.1 GB/s". If the job is finished or cannot continue, start the line with "DONE:" and the timer stops.]`;
+    const prompt = `[Status check from your timer ${w.id} "${w.label ?? shortLabel(w.note)}" (every ${(w.everyMs ?? 60_000) / 60_000} min) — not typed by the user. Task: ${w.note}\n`
+      + `Do only this check: use tools if needed, start nothing new, change nothing. Then answer with ONE short line for the status panel, at most 70 characters, `
+      + `the key number first and no name or explanation (the panel shows the timer's name), e.g. "62 % · 18.4/29.7 GB · 3.1 GB/s" or "build 3/5 · 4 tests failing". `
+      + `If the job is finished or cannot continue, start the line with "DONE:" and the timer stops.]`;
     let text = "";
     try { text = await this.turn(child, prompt, run, "subagent"); }
     catch (e) { text = `check failed: ${e instanceof Error ? e.message : String(e)}`; }
@@ -534,7 +536,7 @@ export class Agent {
     const line = first.replace(/^DONE\b:?\s*/i, "").slice(0, 300) || "done";
     const live = watchers.get(w.id) ?? w;
     live.checks = (live.checks ?? 0) + 1;
-    const entry: StatusEntry = { at: Date.now(), phase: `⏰ ${w.note.split("\n")[0].slice(0, 40)}`, text: line };
+    const entry: StatusEntry = { at: Date.now(), phase: `⏰ ${w.label ?? shortLabel(w.note)}`, text: line, ...(progressOf(line) !== undefined ? { progress: progressOf(line) } : done ? { progress: 100 } : {}) };
     parent.panel = [...(parent.panel ?? []), entry].slice(-50);
     parent.lastStatusAt = entry.at;
     this.d.emit(parent.id, { type: "panel", entries: parent.panel });
@@ -1092,7 +1094,8 @@ export class Agent {
     tools.push(fn("update_status", "Write the session's status panel (shown above the chat, separate from the transcript). Use it at meaningful progress or phase changes in long tasks, or when the user asks for status — not after every step.",
       { phase: { type: "string", description: "Short phase name, e.g. \"benchmarking 3/8\"" }, text: { type: "string", description: "One or two sentences of clean progress status" } }, ["phase", "text"],
       (a) => ({ execute: async () => {
-        const entry: StatusEntry = { at: Date.now(), phase: String(a.phase ?? "").slice(0, 80), text: String(a.text ?? "").slice(0, 1000) };
+        const text = String(a.text ?? "").slice(0, 1000);
+        const entry: StatusEntry = { at: Date.now(), phase: String(a.phase ?? "").slice(0, 80), text, ...(progressOf(text) !== undefined ? { progress: progressOf(text) } : {}) };
         s.panel = [...(s.panel ?? []), entry].slice(-50);
         s.lastStatusAt = entry.at;
         this.d.store.save(s);
@@ -1127,10 +1130,11 @@ export class Agent {
           return { result: `timer ${w.id} set for ${a.minutes} min${a.repeat ? " (repeating)" : ""}`, summary: `timer ${w.id}: ${a.minutes} min` };
         } })));
       tools.push(fn("status_timer", "Repeating status check, e.g. for a long download, build or job: every `every_minutes` (at least 1) a short check runs the `task` (it may use tools) and its one-line result goes to the status panel, not the chat. Checks are skipped while this chat is working. A check that answers \"DONE: …\" ends the timer; cancel_watcher ends it too.",
-        { every_minutes: { type: "number", description: "Interval, at least 1" }, for_minutes: { type: "number", description: "Stop after this long (default 120, at most 1440)" },
+        { label: { type: "string", description: "Short name shown in the status panel, 2-4 words, e.g. \"Qwen3-8B download\"" },
+          every_minutes: { type: "number", description: "Interval, at least 1" }, for_minutes: { type: "number", description: "Stop after this long (default 120, at most 1440)" },
           task: { type: "string", description: "What each check does and reports, self-contained, e.g. \"Report the size of models/qwen5.gguf against 29.7 GB and the download speed\"" } }, ["every_minutes", "task"],
         (a) => ({ execute: async () => {
-          const w = await this.createStatusTimer(s, { everyMin: Number(a.every_minutes), forMin: a.for_minutes === undefined ? undefined : Number(a.for_minutes), task: String(a.task ?? ""), by: "agent" });
+          const w = await this.createStatusTimer(s, { everyMin: Number(a.every_minutes), forMin: a.for_minutes === undefined ? undefined : Number(a.for_minutes), task: String(a.task ?? ""), label: typeof a.label === "string" ? a.label : undefined, by: "agent" });
           return { result: `status timer ${w.id}: every ${w.everyMs! / 60_000} min until ${new Date(w.until!).toLocaleTimeString()}; results go to the status panel`, summary: `${w.id}: every ${w.everyMs! / 60_000} min` };
         } })));
       tools.push(fn("watch", "Watch a file (in the workspace), a process (name or PID) or a URL, and wake this session when it changes (file modified, process started/exited, URL status changed).",

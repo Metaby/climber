@@ -35,6 +35,11 @@
   #drawer .item .busy { color: var(--accent); }
   #drawer .item.waiting { border-left-color: var(--warn); background: rgba(224, 185, 94, .08); }
   #drawer .item.status .s { white-space: normal; color: var(--muted); }
+  #drawer .item.status .pbar { height: 3px; margin-top: 5px; border-radius: 2px; background: rgba(127, 179, 213, .18); overflow: hidden; }
+  #drawer .item.status .pbar > div { height: 100%; background: var(--accent); }
+  #drawer .item.status.live { border-left-color: var(--accent); animation: st-pulse 3.2s ease-in-out infinite; }
+  @keyframes st-pulse { 0%, 100% { background-color: transparent; } 50% { background-color: rgba(127, 179, 213, .10); } }
+  @media (prefers-reduced-motion: reduce) { #drawer .item.status.live { animation: none; } }
   #drawer .item.waiting .s { color: var(--warn); }
   #drawer .foot { padding: 10px 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
   #list .ws.warn { display: block; color: var(--warn); text-transform: none; letter-spacing: 0; font-size: 12px; line-height: 1.4; padding: 10px 14px; }

@@ -240,9 +240,14 @@
       const hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
       for (const s of status.sessions.slice(0, 8)) {
         const last = s.entries[s.entries.length - 1];
-        const timers = s.timers.length ? `⏰ ${s.timers.length} timer${s.timers.length > 1 ? "s" : ""} · ` : "";
-        list.appendChild(item(s.title, timers + (last ? `${last.text} · ${hm(last.at)}` : "waiting for the first check"), "status" + (s.waiting ? " waiting" : ""),
-          () => { closeDrawer(); ui.open(s.id).catch((e) => ui.notice(String(e.message || e), "error")); }));
+        const label = last ? last.phase : s.timers.length ? `⏰ ${s.timers[0].label || "timer"}` : "";
+        const it = item(s.title, (label ? label + " · " : "") + (last ? `${last.text} · ${hm(last.at)}` : "waiting for the first check"), "status" + (s.waiting ? " waiting" : "") + (s.timers.length ? " live" : ""),
+          () => { closeDrawer(); ui.open(s.id).catch((e) => ui.notice(String(e.message || e), "error")); });
+        if (last && typeof last.progress === "number") {
+          const bar = document.createElement("div"); bar.className = "pbar"; const fill = document.createElement("div"); fill.style.width = Math.max(1, Math.min(100, last.progress)) + "%";
+          bar.appendChild(fill); it.querySelector(".main").appendChild(bar);
+        }
+        list.appendChild(it);
       }
     }
     const groups = new Map();

@@ -568,7 +568,10 @@ test("status timer: checks go to the status panel, approvals are remembered, ski
   await t.sidecar.watchers.tick(Date.now() + 61_000); await settle();
   let r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
   assert.equal(r.panel.at(-1).text, "Download: 62 % (18.4 of 29.7 GB)");
+  assert.equal(r.panel.at(-1).progress, 62, "a percentage becomes a progress bar");
+  assert.equal(r.panel.at(-1).phase, "⏰ Download", "short name from the task");
   const row = r.items.find((i: any) => i.name === "status_timer");
+  assert.equal(row.title, "⏰ Download");
   assert.match(row.summary, /62 %.*1 check/);
   assert.equal(r.items.filter((i: any) => i.kind === "user").length, 1, "nothing added to the chat but the row");
   assert.equal(asked, 1, "the first check's command asked");

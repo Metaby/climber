@@ -202,6 +202,14 @@
       const top = h("div", "top");
       top.append(h("span", "ph", last ? last.phase : "status"), h("span", "tx", last ? last.text : "no status yet"), h("span", "at", (last ? new Date(last.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "") + every));
       panel.appendChild(top);
+      if (last && typeof last.progress === "number") {
+        const bar = h("div", "bar"); const fill = h("div"); fill.style.width = Math.max(1, Math.min(100, last.progress)) + "%"; bar.appendChild(fill);
+        panel.appendChild(bar);
+      }
+      // A running status timer: the bar pulses slowly so it is not overlooked; a new result flashes once.
+      updateLive();
+      if (last && st.panelLastAt && last.at > st.panelLastAt) { panel.classList.remove("flash"); void panel.offsetWidth; panel.classList.add("flash"); }
+      st.panelLastAt = last ? last.at : 0;
       const hist = h("div", "hist");
       for (const e of st.panel.slice(0, -1).reverse()) {
         const r = h("div", "row"); r.append(h("span", "at", new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), h("span", "ph", e.phase), h("span", "tx", e.text));
@@ -285,6 +293,11 @@
         old.replaceWith(el);
       } else log.appendChild(el);
       entry.el = el;
+      if (item.kind === "tool" && item.timer) updateLive();
+    }
+    /** The status bar pulses while this chat has a running status timer. */
+    function updateLive() {
+      panel.classList.toggle("live", [...st.items.values()].some((e) => e.item.kind === "tool" && e.item.timer && !e.item.timer.ended));
     }
 
     function build(entry) {
@@ -314,6 +327,8 @@
       }
       if (it.kind === "question") return questionCard(it);
       if (it.kind === "tool" && it.name === "ask_user" && it.status !== "error") return h("div", "c-hidden");
+      // Status panel writes and the call that set a timer: the panel and the timer's own row show them.
+      if (it.kind === "tool" && (it.name === "update_status" || (it.name === "status_timer" && !it.timer)) && it.status === "ok") return h("div", "c-hidden");
       if (it.kind === "tool") {
         const row = h("div", "c-row " + it.status);
         const glyph = { running: "●", waiting: "?", ok: "✓", error: "✗", denied: "⊘" }[it.status] || "•";

@@ -519,7 +519,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
           .map(({ x, timers }) => ({
             ...meta(x), busy: agent.isBusy(x.id), ...waiting(x.id),
             entries: (x.panel ?? []).slice(-10),
-            timers: timers.map((w) => ({ id: w.id, everyMin: (w.everyMs ?? 60_000) / 60_000, until: w.until, task: w.note, checks: w.checks ?? 0, skipped: w.skipped ?? 0, nextAt: w.fireAt })),
+            timers: timers.map((w) => ({ id: w.id, label: w.label, everyMin: (w.everyMs ?? 60_000) / 60_000, until: w.until, task: w.note, checks: w.checks ?? 0, skipped: w.skipped ?? 0, nextAt: w.fireAt })),
           }))
           .sort((a, b) => (b.entries.at(-1)?.at ?? b.updatedAtMs) - (a.entries.at(-1)?.at ?? a.updatedAtMs));
         return { sessions: out };

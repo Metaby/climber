@@ -40,6 +40,8 @@ export interface Watch {
   approved?: string[];
   /** Who set it. */
   by?: "agent" | "user";
+  /** Status timer: short name (status bar, sidebar), e.g. "Qwen3-8B download". */
+  label?: string;
 }
 
 /** Shortest interval of a repeating status timer (each check is a model call). */
