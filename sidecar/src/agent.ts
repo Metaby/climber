@@ -1087,10 +1087,13 @@ export class Agent {
 
     // Status panel (separate from the transcript).
     tools.push(fn("update_status", "Write the session's status panel (shown above the chat, separate from the transcript). Use it at meaningful progress or phase changes in long tasks, or when the user asks for status — not after every step.",
-      { phase: { type: "string", description: "Short phase name, e.g. \"benchmarking 3/8\"" }, text: { type: "string", description: "One or two sentences of clean progress status" } }, ["phase", "text"],
+      { phase: { type: "string", description: "Short phase name, e.g. \"benchmarking 3/8\"" }, text: { type: "string", description: "One or two sentences of clean progress status" },
+        progress: { type: "number", description: "Optional: overall progress in percent (0-100), shown as a bar" } }, ["phase", "text"],
       (a) => ({ execute: async () => {
         const text = String(a.text ?? "").slice(0, 1000);
-        const entry: StatusEntry = { at: Date.now(), phase: String(a.phase ?? "").slice(0, 80), text, ...(progressOf(text) !== undefined ? { progress: progressOf(text) } : {}) };
+        const given = Number(a.progress);
+        const progress = a.progress !== undefined && Number.isFinite(given) && given >= 0 && given <= 100 ? given : progressOf(text);
+        const entry: StatusEntry = { at: Date.now(), phase: String(a.phase ?? "").slice(0, 80), text, ...(progress !== undefined ? { progress } : {}) };
         s.panel = [...(s.panel ?? []), entry].slice(-50);
         s.lastStatusAt = entry.at;
         this.d.store.save(s);

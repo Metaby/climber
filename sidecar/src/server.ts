@@ -510,7 +510,8 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         const out = store.all()
           .filter((x) => !x.parentId && !x.archived && (!roots || roots.includes(norm(x.workspaceRoot))))
           .map((x) => ({ x, timers: watchers.list(x.id).filter((w) => w.status) }))
-          .filter(({ x, timers }) => (x.panel?.length ?? 0) > 0 || timers.length > 0)
+          // A running timer, or a status from the last 24 hours (old one-off entries would pile up).
+          .filter(({ x, timers }) => timers.length > 0 || (x.panel?.at(-1)?.at ?? 0) > Date.now() - 86_400_000)
           .map(({ x, timers }) => ({
             ...meta(x), busy: agent.isBusy(x.id), ...waiting(x.id),
             entries: (x.panel ?? []).slice(-10),

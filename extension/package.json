@@ -44,6 +44,7 @@
           "icon": "media/climber-activity.svg"
         },
         {
+          "type": "webview",
           "id": "climber.status",
           "name": "Status",
           "icon": "media/climber-activity.svg"
@@ -51,10 +52,7 @@
       ]
     },
     "viewsWelcome": [
-      {
-        "view": "climber.status",
-        "contents": "No status yet. Agents write progress here, and status timers post each check's result here (/timer every 5m for 2h <task>)."
-      },
+
       {
         "view": "climber.sessions",
         "contents": "No Climber sessions in this workspace yet.\n[New Chat](command:climber.newChat)"
@@ -88,11 +86,7 @@
         "title": "Archive Session",
         "icon": "$(archive)"
       },
-      {
-        "command": "climber.stopTimer",
-        "title": "Stop Timer",
-        "icon": "$(debug-stop)"
-      },
+
       {
         "command": "climber.refreshStatus",
         "title": "Refresh",
@@ -213,11 +207,7 @@
         }
       ],
       "view/item/context": [
-        {
-          "command": "climber.stopTimer",
-          "when": "view == climber.status && viewItem == statusTimer",
-          "group": "inline"
-        },
+
         {
           "command": "climber.renameSession",
           "when": "view == climber.sessions && (viewItem == session || viewItem == archivedSession)",
@@ -240,10 +230,7 @@
         }
       ],
       "commandPalette": [
-        {
-          "command": "climber.stopTimer",
-          "when": "false"
-        },
+
         {
           "command": "climber.refreshStatus",
           "when": "false"

@@ -40,9 +40,12 @@ export interface StatusEntry {
   progress?: number;
 }
 
-/** The first percentage in a status text (0–100), for a progress bar. */
+/**
+ * Progress for a bar: a percentage at the very start of a status line ("62 % · 18/29 GB", the form
+ * status checks answer in). A percentage elsewhere ("humidity 87%") is not progress.
+ */
 export function progressOf(text: string): number | undefined {
-  const m = /(\d{1,3}(?:[.,]\d+)?)\s?%/.exec(text);
+  const m = /^\s*(?:DONE:?\s*)?(\d{1,3}(?:[.,]\d+)?)\s?%/i.exec(text);
   if (!m) return undefined;
   const v = Number(m[1].replace(",", "."));
   return v >= 0 && v <= 100 ? v : undefined;

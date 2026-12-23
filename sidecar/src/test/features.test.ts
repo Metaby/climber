@@ -557,7 +557,7 @@ test("status timer: checks go to the status panel, approvals are remembered, ski
     const last = contentText(m[m.length - 1].content as any);
     if (/Status check from your timer/.test(last)) { checks++; return { calls: [{ name: "run_shell", args: { command: "echo 62" } }] }; }
     if (m[m.length - 1].role === "tool" && m.some((x) => /Status check from your timer/.test(contentText(x.content as any)))) {
-      return { content: checks >= 2 ? "DONE: download finished, 29.7 GB" : "Download: 62 % (18.4 of 29.7 GB)" };
+      return { content: checks >= 2 ? "DONE: download finished, 29.7 GB" : "62 % · 18.4/29.7 GB" };
     }
     return { content: "ok, downloading qwen5.gguf" };
   });
@@ -571,8 +571,8 @@ test("status timer: checks go to the status panel, approvals are remembered, ski
   const settle = async () => { for (let i = 0; i < 200 && (t.sidecar.agent as any).statusRuns.size; i++) await new Promise((r) => setTimeout(r, 10)); };
   await t.sidecar.watchers.tick(Date.now() + 61_000); await settle();
   let r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
-  assert.equal(r.panel.at(-1).text, "Download: 62 % (18.4 of 29.7 GB)");
-  assert.equal(r.panel.at(-1).progress, 62, "a percentage becomes a progress bar");
+  assert.equal(r.panel.at(-1).text, "62 % · 18.4/29.7 GB");
+  assert.equal(r.panel.at(-1).progress, 62, "a leading percentage becomes a progress bar");
   assert.equal(r.panel.at(-1).phase, "⏰ Download", "short name from the task");
   const row = r.items.find((i: any) => i.name === "status_timer");
   assert.equal(row.title, "⏰ Download");

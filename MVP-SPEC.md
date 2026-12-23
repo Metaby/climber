@@ -217,3 +217,7 @@
   it only nudged the model between steps of a running task and did nothing while the chat was idle,
   and its tool competed with `status_timer`. Periodic updates are status timers; `/status` shows the
   status history and the chat's timers.
+- The VS Code Status view is a webview with one card per chat (wrapped latest status, progress bar,
+  timers with Stop, earlier entries on demand) and lists chats with a running timer or a status from
+  the last 24 hours. A percentage is progress only at the start of a status line (or the agent's
+  explicit `progress`), so "humidity 87%" is not a bar.
