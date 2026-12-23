@@ -104,8 +104,12 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
 ## Repository
 
 `sidecar/` agent runtime · `extension/` VS Code extension · `relay/` relay server · `phone/` PWA and
-the chat UI shared with VS Code · `shared/` protocol types · `docs/` notes (`PROTOCOL.md`: the wire
+the chat UI shared with VS Code · `docs/` notes (`PROTOCOL.md`: the wire
 protocol, for other clients; `GAPS.md`: what is open).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 

@@ -504,3 +504,18 @@ test("system prompt: ask_user on ambiguity, attach_image, Windows path hint", as
   assert.match(p, /attach_image/);
   if (process.platform === "win32") assert.match(p, /Windows programs you start from it/);
 });
+
+test("auto-compaction: at the model's threshold older messages become a summary; the chat goes on", async () => {
+  const llm = new FnLlm((m) => ({ content: `answer ${m.filter((x) => x.role === "user").length}` }));
+  llm.info = { ...llm.info, contextSize: 120, compactionPct: 80 } as any; // each turn reports 110 tokens -> over 96
+  const t = setup(llm);
+  const id = await t.newSession();
+  await t.prompt(id, "first request");
+  const s = t.sidecar.store.get(id)!;
+  assert.equal(s.summary, null, "below the threshold before the first answer");
+  await t.prompt(id, "second request");
+  assert.equal(s.summary, "summary", "the model's summary replaced the older messages");
+  assert.ok(!s.messages.some((m) => m.role === "user" && /first request/.test(String(m.content))));
+  assert.ok(s.items.some((i) => i.kind === "notice" && /Context compacted/.test(i.text)));
+  assert.match(await t.prompt(id, "third request"), /^answer/);
+});

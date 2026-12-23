@@ -34,10 +34,4 @@ export class PairingManager {
 
   revoke(deviceId: string): void { this.revoked.add(deviceId); }
   isRevoked(deviceId: string): boolean { return this.revoked.has(deviceId); }
-
-  // TODO(GAP-3.2): QR code rendering — the token + relay address payload
-  // format is decided, but the QR encoder library is not chosen yet.
-  qrPayload(token: PairingToken, relayAddress: string): string {
-    return `climber://pair?token=${token.token}&relay=${encodeURIComponent(relayAddress)}`;
-  }
 }

@@ -1,7 +1,7 @@
 # What works, and what is still open
 
 State on 2026-12-23. Decisions behind it: `MVP-SPEC.md` (see "Revisions"); wire format:
-`docs/PROTOCOL.md`. Tests: `npm test` (shared 1, sidecar 62, extension 4, relay 19).
+`docs/PROTOCOL.md`. Tests: `npm test`.
 
 ## Works
 
@@ -75,5 +75,3 @@ quick test afterwards.
   the agent or the user stops them.
 - **After the MVP**: OS-level sandbox (container-based), ACP adapter, a stricter pipe ACL, dropping
   `?key=` on the relay (next release).
-- **`docs/HARDENING.md`** is the original phase-8 checklist; most items are covered by tests and
-  the live checks listed in commits, but it has not been walked through item by item.

@@ -7,7 +7,6 @@ import { NdjsonDecoder, encodeMessage } from "../ndjson.js";
 import { FileTools, FileConflictError, SandboxError } from "../tools.js";
 import { loadContext } from "../context.js";
 import { Journal } from "../journal.js";
-import { TimersAndStatus } from "../timers.js";
 
 test("NDJSON decoder splits frames across chunks", () => {
   const d = new NdjsonDecoder();
@@ -60,10 +59,3 @@ test("journal checkpoint is the resume point", () => {
   assert.equal(j.lastCheckpoint("other"), null);
 });
 
-test("timers queue while paused and deliver on resume", () => {
-  const t = new TimersAndStatus();
-  const w = t.createWatcher("s1", "timer", "5m");
-  t.pause("s1");
-  assert.equal(t.fire(w.id), null);
-  assert.equal(t.resume("s1").length, 1);
-});

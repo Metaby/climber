@@ -2,7 +2,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assessCommand, sandboxEnv, isInstallCommand, isGitHookRisk } from "../shell.js";
 import { parseSkillFile } from "../skills.js";
-import { shouldCompact, compactHistory } from "../compaction.js";
 import { placeholderTitle } from "../titles.js";
 import { curateMemory, addMemory } from "../memory.js";
 import { captureAllowedFree, classifyWindow, isLocalUrl } from "../screenshot.js";
@@ -38,14 +37,6 @@ test("skill frontmatter parses", () => {
   assert.equal(skill?.name, "demo");
   assert.deepEqual(skill?.triggers, ["demo"]);
   assert.equal(parseSkillFile("no frontmatter"), null);
-});
-
-test("compaction threshold", async () => {
-  assert.equal(shouldCompact(850, 1000, 80), true);
-  assert.equal(shouldCompact(100, 1000, 80), false);
-  const out = await compactHistory([{ role: "u", text: "a" }, { role: "a", text: "b" }], 1, async () => "summary");
-  assert.equal(out.summary, "summary");
-  assert.equal(out.recent.length, 1);
 });
 
 test("placeholder titles are mountain+weather", () => {
