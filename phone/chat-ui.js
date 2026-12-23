@@ -25,6 +25,7 @@
     { name: "/audit", desc: "Show the audit log kept on the workstation." },
     { name: "/version", desc: "Show the version of each part of Climber and whether they match." },
     { name: "/id", desc: "Show this chat's session ID, ready to copy." },
+    { name: "/think", arg: "<level>", desc: "Thinking level for this chat (the levels come from the model's config on the workstation)." },
     { name: "/auto", desc: "Auto approval: edits apply directly, the side model checks commands." },
     { name: "/host", desc: "Host access for this chat: the agent may work outside the workspace (asks first; again to turn off)." },
     { name: "/manual", desc: "Manual approval: every edit and command asks you first." },
@@ -149,7 +150,8 @@
     const newBtn = h("button", "c-icon-btn", "+"); newBtn.title = "New session";
     const hostChip = h("button", "c-chip host", "host"); hostChip.title = "Host access is on: the agent may work outside the workspace. Click to turn it off.";
     hostChip.style.display = "none";
-    header.append(brand, hostChip, mode, conn, newBtn);
+    const thinkChip = h("button", "c-chip think"); thinkChip.style.display = "none";
+    header.append(brand, hostChip, thinkChip, mode, conn, newBtn);
     const panel = h("div", "c-panel");
     panel.onclick = () => panel.classList.toggle("open");
     const log = h("div", "c-log");
@@ -206,11 +208,14 @@
       mode.textContent = m && m.approvalMode === "auto" ? "auto" : "manual";
       mode.classList.toggle("auto", !!m && m.approvalMode === "auto");
       hostChip.style.display = m && m.hostAccess ? "" : "none";
+      if (m && st.thinking && (m.thinking || null) !== st.thinking.chosen) refreshThinking();
       setPanel(st.panel);
       host.onMeta && host.onMeta(m);
     }
 
     function setStatus(s) {
+      if (s && s.model && st.thinkModel && s.model !== st.thinkModel) refreshThinking(); // another model: other levels
+      if (s && s.model) st.thinkModel = s.model;
       st.status = s;
       st.busy = !!(s && s.busy);
       spin.classList.toggle("on", st.busy);
@@ -465,7 +470,7 @@
     async function open(sessionId) {
       st.sessionId = sessionId; st.items.clear(); st.approvals.clear();
       log.textContent = "";
-      if (!sessionId) { setMeta(null); setStatus(null); empty(); return; }
+      if (!sessionId) { setMeta(null); setStatus(null); empty(); st.thinking = null; thinkChip.style.display = "none"; return; }
       const r = await host.rpc("session/open", { sessionId });
       setReadOnly(false);
       st.workspaceOpen = r.workspaceOpen !== false;
@@ -478,6 +483,7 @@
       for (const it of r.items) renderItem(it);
       if (r.session && r.session.archived) archivedNote();
       refreshThinkingTitles();
+      void refreshThinking();
       scroll(true);
       host.persist && host.persist({ sessionId });
     }
@@ -688,6 +694,51 @@
       document.body.appendChild(ov);
     }
 
+    // ---- thinking level (per chat; the levels come from the relay config of the current model)
+    async function refreshThinking() {
+      const sid = st.sessionId;
+      if (!sid || st.readOnly) { st.thinking = null; thinkChip.style.display = "none"; return; }
+      let t = null;
+      try { t = await host.rpc("session/thinking", { sessionId: sid }); } catch { t = null; }
+      if (sid !== st.sessionId) return;
+      st.thinking = t;
+      if (!t || !t.levels.length) { thinkChip.style.display = "none"; return; }
+      thinkChip.style.display = "";
+      thinkChip.textContent = "✻ " + t.level;
+      thinkChip.classList.toggle("set", !!t.chosen && t.levels.includes(t.chosen));
+      thinkChip.title = `Thinking level: ${t.level}${t.chosen && t.levels.includes(t.chosen) ? "" : " (the model's default)"}. Click to change.`;
+    }
+    async function setThinking(level) {
+      try { st.thinking = await host.rpc("session/setThinking", { sessionId: st.sessionId, level }); await refreshThinking(); }
+      catch (e) { localNotice(String(e.message || e), "error"); }
+    }
+    /** Pick a level: the current model's levels from its config, plus "model default". */
+    function thinkingPicker() {
+      const t = st.thinking;
+      if (!t || !t.levels.length) { localNotice("The current model has no thinking levels configured (workstation: relay config, models.engines[].thinking).", "warn"); return; }
+      const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet c-cmds");
+      sh.appendChild(h("h3", null, "Thinking level"));
+      const list = h("div", "list");
+      const shut = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
+      const onKey = (e) => { if (e.key === "Escape") shut(); };
+      const chosen = t.chosen && t.levels.includes(t.chosen) ? t.chosen : null;
+      const rows = [...t.levels.map((l) => [l, l === t.default ? "The model's default." : ""]), ["default", `Always the model's default (now ${t.default}), also after switching models.`]];
+      for (const [l, desc] of rows) {
+        const row = h("button", "row");
+        const active = l === "default" ? !chosen : l === chosen;
+        if (active) row.classList.add("active");
+        row.append(h("span", "name", l === "default" ? "model default" : l), h("span", "desc", (desc || " ") + (active ? " (current)" : "")));
+        row.onclick = () => { shut(); setThinking(l === "default" ? null : l); };
+        list.appendChild(row);
+      }
+      const btns = h("div", "btns"); const close = h("button", "c-btn", "Close"); close.onclick = shut; btns.appendChild(close);
+      sh.append(h("div", "hint", "Higher levels think longer before answering; this chat only."), list, btns); ov.appendChild(sh);
+      ov.onclick = (e) => { if (e.target === ov) shut(); };
+      document.addEventListener("keydown", onKey);
+      document.body.appendChild(ov);
+    }
+    thinkChip.onclick = () => { if (!st.readOnly) refreshThinking().then(thinkingPicker); };
+
     /** "This chat is archived" with a Restore button (VS Code and device). */
     function archivedNote() {
       if (log.querySelector(".c-archived")) return;
@@ -718,6 +769,7 @@
       for (const it of session.items || []) renderItem(it);
       if (!(session.items || []).length) empty();
       setReadOnly(true, why || "Read-only: the laptop is offline");
+      st.thinking = null; thinkChip.style.display = "none";
       scroll(true);
     }
 
@@ -865,6 +917,14 @@
           if (Number.isNaN(minutes)) { localNotice("Usage: /status 15  or  /status off", "warn"); return; }
           await host.rpc("session/setStatusInterval", { sessionId: sid, minutes });
           localNotice(minutes ? `The agent will post a status update every ${minutes} min during long tasks.` : "Periodic status updates off.");
+          return;
+        }
+        case "/think": {
+          if (!need()) return;
+          await refreshThinking();
+          if (!args.trim()) { thinkingPicker(); return; }
+          await setThinking(args.trim().toLowerCase() === "default" ? null : args.trim());
+          if (st.thinking) localNotice(`Thinking level: ${st.thinking.level}${st.thinking.chosen ? "" : " (the model's default)"}.`);
           return;
         }
         case "/rename": {

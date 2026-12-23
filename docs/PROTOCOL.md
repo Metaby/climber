@@ -70,6 +70,8 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `session/status` | `sessionId` | |
 | `session/setMode` | `sessionId, mode: "manual" \| "auto"` | clients confirm before `auto` |
 | `session/setHostAccess` | `sessionId, on` | clients confirm before turning it on |
+| `session/thinking` | `sessionId` | `{level, levels, default, chosen}` for the current model |
+| `session/setThinking` | `sessionId, level` | a level the model offers, or `null`/`"default"` |
 | `session/setStatusInterval` | `sessionId, minutes` | 0 = off |
 | `session/rename` | `sessionId, title` | |
 | `session/archive` / `session/restore` | `sessionId` | restore: editor only |
@@ -128,7 +130,7 @@ dropped). JSON messages:
   `audit/append|list`, `mcp/tools|call`, `models/list|switch`, `pair/issue`, `devices/list|revoke`,
   `push/send`. On the LAN the same calls work as `POST /api {method, params}`.
 
-Model gateway (OpenAI-compatible, LAN or `x-climber-key`): `/gateway/v1/*` (the active engine),
+Model gateway (OpenAI-compatible, LAN or `x-climber-key`; a chat request may carry `x-climber-thinking: <level>`, which the relay turns into that engine's configured request fields, or the default level's): `/gateway/v1/*` (the active engine),
 `/gateway/props`, `/gateway/side/v1/*` (the side model), `/gateway/models`.
 
 ## Device ↔ relay

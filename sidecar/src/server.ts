@@ -369,6 +369,21 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         emit(s.id, { type: "meta", session: meta(s) });
         return { session: meta(s) };
       }
+      case "session/thinking": return agent.thinking(requireSession(p.sessionId).id);
+      case "session/setThinking": {
+        // A level name the current model offers (relay config), or null/"default" for the model's default.
+        const s = requireSession(p.sessionId);
+        const want = p.level === null || p.level === undefined || p.level === "" || p.level === "default" ? null : String(p.level);
+        if (want) {
+          const t = await agent.thinking(s.id);
+          if (!t.levels.length) throw new Error("the current model has no thinking levels configured (relay config: models.engines[].thinking)");
+          if (!t.levels.includes(want)) throw new Error(`unknown thinking level "${want}": this model offers ${t.levels.join(", ")}`);
+        }
+        s.thinking = want ?? undefined;
+        store.saveNow(s);
+        emit(s.id, { type: "meta", session: meta(s) });
+        return agent.thinking(s.id);
+      }
       case "session/setHostAccess": {
         // Per-session opt-in (spec): the clients confirm before turning it on.
         const s = requireSession(p.sessionId);

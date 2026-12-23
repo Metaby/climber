@@ -88,7 +88,7 @@ such as `npm test` runs the project's code, including what the agent just wrote,
 ### Relay: `relay.config.json`
 
 See [`relay/relay.config.example.jsonc`](relay/relay.config.example.jsonc): engines with per-model
-settings, the **switch hook** (HTTP request or command, with `{name}` `{switch}` `{label}`
+settings (including **thinking levels**: per engine, the request fields each level sends), the **switch hook** (HTTP request or command, with `{name}` `{switch}` `{label}`
 placeholders) that `/model` uses, the side model, and **MCP servers**: `stdio` (any MCP server
 process), `http` (any Streamable-HTTP MCP server), and the built-ins `searxng` and `fetch`, each
 optionally limited to some engines.
@@ -123,7 +123,7 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
 
 ## Slash commands
 
-`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/hooks` `/audit` `/version` `/id` `/auto` `/host` `/manual`
+`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/hooks` `/audit` `/version` `/id` `/think [level]` `/auto` `/host` `/manual`
 — type `/` for suggestions with explanations, or tap the command hint under the input for the list.
 
 ## Repository

@@ -49,6 +49,8 @@ export interface SessionMeta {
   hostAccess?: boolean;
   /** The model of the chat's last turn (label or id). */
   model?: string;
+  /** Thinking level chosen for this chat (a level name from the relay config); none = the model's default. */
+  thinking?: string;
 }
 
 /** The conversation as it was before a user message (rewind). */
@@ -231,8 +233,8 @@ export class SessionStore {
 }
 
 export function meta(s: Session): SessionMeta {
-  const { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, hostAccess, model } = s;
-  return { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, ...(hostAccess ? { hostAccess } : {}), ...(model ? { model } : {}) };
+  const { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, hostAccess, model, thinking } = s;
+  return { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, ...(hostAccess ? { hostAccess } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}) };
 }
 
 /** JSON for disk/relay. Screenshots sent to the model are ephemeral (spec): image parts are dropped. */

@@ -433,6 +433,17 @@ export class Agent {
     return true;
   }
 
+  /** The chat's thinking level for the current model: its choice when the model offers it, else the model's default. */
+  async thinking(sessionId: string): Promise<{ level: string | null; levels: string[]; default: string | null; chosen: string | null }> {
+    const s = this.d.store.get(sessionId);
+    if (!s) throw new Error("unknown session");
+    const info = (await this.d.getLlm().catch(() => null))?.info;
+    const levels = info?.thinking?.levels ?? [];
+    const def = info?.thinking?.default ?? null;
+    const chosen = s.thinking ?? null;
+    return { level: chosen && levels.includes(chosen) ? chosen : def, levels, default: def, chosen };
+  }
+
   /** Start a turn. Resolves when it finishes; throws immediately if the session is busy. */
   prompt(sessionId: string, text: string, kind: TurnKind = "user"): Promise<string> {
     const s = this.d.store.get(sessionId);
@@ -756,7 +767,7 @@ export class Agent {
             if (run.status.phase === "tool" && preparing) run.status.line = `preparing ${preparing}… ${n.toLocaleString("en-US")} tokens`;
             schedule();
           },
-        }, signal);
+        }, signal, { thinking: s.thinking });
         if (flushTimer) { clearTimeout(flushTimer); flush(); }
         if (live.thinking || live.answer) this.d.store.save(s);
         return res;
@@ -1193,6 +1204,7 @@ export class Agent {
     child.parentId = parent.id;
     child.approvalMode = parent.approvalMode;
     child.hostAccess = parent.hostAccess; // same sandbox as the parent (spec)
+    child.thinking = parent.thinking;     // and the same thinking level
     child.title = `subagent: ${task.slice(0, 50)}`;
     child.titled = true;
     if (parentItem) { parentItem.subagent = { id: child.id, task }; this.updateItem(parent, parentItem); }

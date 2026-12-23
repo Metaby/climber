@@ -21,6 +21,8 @@ export interface EngineStatus {
   maxParallelSubagents: number;
   subagentMode: "wait" | "continue";
   vision?: boolean;
+  /** Thinking levels (names, in order) and the default, when the engine's config defines them. */
+  thinking?: { levels: string[]; default: string };
 }
 
 export interface GatewayStatus {
@@ -68,6 +70,7 @@ export class Gateway {
         compactionPct: e.compactionPct ?? this.cfg.defaults.compactionPct,
         maxParallelSubagents: e.maxParallelSubagents ?? this.cfg.defaults.maxParallelSubagents,
         subagentMode: e.subagentMode === "continue" || e.subagentMode === "wait" ? e.subagentMode : this.cfg.defaults.subagentMode,
+        ...(e.thinking ? { thinking: { levels: Object.keys(e.thinking.levels), default: e.thinking.default } } : {}),
       })),
       active, switching: this.switching,
       canSwitch: !!this.cfg.switchHook,
@@ -129,7 +132,7 @@ export class Gateway {
    * /gateway/props -> its /props, /gateway/side/v1/* -> the side model.
    */
   async proxy(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
-    let target: string, key: string | undefined;
+    let target: string, key: string | undefined, engine: EngineConfig | undefined;
     if (path.startsWith("/gateway/side/v1/")) {
       const side = this.cfg.sideModel;
       if (!side) return send(res, 404, { error: "no side model configured" });
@@ -138,7 +141,7 @@ export class Gateway {
       const st = await this.status();
       const e = this.engine(st.active);
       if (!e) return send(res, 503, { error: { message: "no model engine is running on the workstation" } });
-      key = e.apiKey;
+      key = e.apiKey; engine = e;
       target = path === "/gateway/props" ? `${e.baseUrl.replace(/\/v1$/, "")}/props` : e.baseUrl + path.slice("/gateway/v1".length);
     }
     const ctrl = new AbortController();
@@ -150,6 +153,8 @@ export class Gateway {
         const chunks: Buffer[] = [];
         for await (const c of req) chunks.push(c as Buffer);
         body = Buffer.concat(chunks);
+        // Thinking level: the chat's choice (x-climber-thinking) or the engine's default, as request fields.
+        if (engine?.thinking && path === "/gateway/v1/chat/completions") body = withThinking(body, engine, String(req.headers["x-climber-thinking"] ?? ""));
       }
       const upstream = await this.fetchFn(target, {
         method: req.method, signal: ctrl.signal,
@@ -164,6 +169,19 @@ export class Gateway {
       else res.end();
     }
   }
+}
+
+/** The level's request fields merged into a chat request (objects such as chat_template_kwargs are merged, not replaced). */
+export function withThinking(body: Buffer, e: EngineConfig, wanted: string): Buffer {
+  const t = e.thinking!;
+  const level = Object.prototype.hasOwnProperty.call(t.levels, wanted) ? wanted : t.default;
+  let req: any;
+  try { req = JSON.parse(body.toString("utf8")); } catch { return body; }
+  if (!req || typeof req !== "object") return body;
+  for (const [k, v] of Object.entries(t.levels[level] ?? {})) {
+    req[k] = v && typeof v === "object" && !Array.isArray(v) && req[k] && typeof req[k] === "object" && !Array.isArray(req[k]) ? { ...req[k], ...v } : v;
+  }
+  return Buffer.from(JSON.stringify(req));
 }
 
 function auth(key?: string): Record<string, string> { return key ? { authorization: `Bearer ${key}` } : {}; }

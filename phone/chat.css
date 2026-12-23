@@ -27,6 +27,8 @@ button { font: inherit; color: inherit; }
 .c-chip { flex: none; font-size: 11px; padding: 2px 8px; border-radius: 10px; border: 1px solid var(--border); color: var(--muted); background: var(--panel2); cursor: pointer; }
 .c-chip.auto { color: var(--warn); border-color: var(--warn); }
 .c-chip.host { color: var(--danger); border-color: var(--danger); }
+.c-chip.think.set { color: var(--accent); border-color: var(--accent); }
+.c-cmds .hint { font-size: 12px; color: var(--faint); padding: 0 16px 4px; }
 .c-conn { flex: none; display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
 .c-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); }
 .c-dot.on { background: var(--ok); }

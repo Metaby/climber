@@ -56,7 +56,12 @@ export interface ModelInfo {
   maxParallelSubagents?: number;
   /** While subagents run: "wait" (default) for their reports, or "continue" and get them later. */
   subagentMode?: "wait" | "continue";
+  /** Thinking levels the relay offers for this engine (from its config), and the default. */
+  thinking?: { levels: string[]; default: string };
 }
+
+/** Per-request options: the chat's thinking level (the relay turns it into the engine's request fields). */
+export interface StreamOptions { thinking?: string }
 
 export interface Endpoint { url: string; headers?: Record<string, string>; }
 
@@ -69,17 +74,17 @@ export function contentText(c: string | ContentPart[] | null | undefined): strin
 
 export interface Llm {
   readonly info: ModelInfo;
-  stream(messages: ChatMessage[], tools: ToolSpec[], handlers: StreamHandlers, signal?: AbortSignal): Promise<StreamResult>;
+  stream(messages: ChatMessage[], tools: ToolSpec[], handlers: StreamHandlers, signal?: AbortSignal, opts?: StreamOptions): Promise<StreamResult>;
   complete(messages: ChatMessage[], signal?: AbortSignal): Promise<string>;
 }
 
 export class HttpLlm implements Llm {
   constructor(public readonly info: ModelInfo, private readonly fetchFn: typeof fetch = fetch) {}
 
-  async stream(messages: ChatMessage[], tools: ToolSpec[], h: StreamHandlers, signal?: AbortSignal): Promise<StreamResult> {
+  async stream(messages: ChatMessage[], tools: ToolSpec[], h: StreamHandlers, signal?: AbortSignal, opts?: StreamOptions): Promise<StreamResult> {
     const res = await this.fetchFn(`${this.info.baseUrl}/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...this.info.headers },
+      headers: { "content-type": "application/json", ...this.info.headers, ...(opts?.thinking ? { "x-climber-thinking": opts.thinking } : {}) },
       body: JSON.stringify({
         model: this.info.id,
         messages,

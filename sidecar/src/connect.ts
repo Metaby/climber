@@ -69,6 +69,7 @@ export function modelAccess(cfg: ClimberConfig, dataDir: string, relay: RelayCli
             name: e.name, label: e.label, compactionPct: e.compactionPct, maxParallelSubagents: e.maxParallelSubagents,
             subagentMode: e.subagentMode === "continue" ? "continue" : "wait",
             contextSize: e.contextSize ?? info.contextSize, vision: e.vision ?? info.vision,
+            ...(e.thinking?.levels?.length ? { thinking: { levels: e.thinking.levels.map(String), default: String(e.thinking.default ?? e.thinking.levels[0]) } } : {}),
           });
           llm = new HttpLlm(info);
         }

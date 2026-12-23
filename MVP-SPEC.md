@@ -196,3 +196,7 @@
   shown live while the model generates.
 - Archived chats can be restored from the device too (archive list, or the note in the opened
   chat); before, only VS Code could restore them.
+- Thinking level per chat: the relay config defines each engine's levels as the request fields that
+  select them (nothing model-specific in the code); chats pick one with the header chip or `/think`
+  (subagents inherit it), the gateway adds its fields to every chat request, and the engine's
+  default applies when a chat has none or the model lacks it. `/rename` renames a chat.

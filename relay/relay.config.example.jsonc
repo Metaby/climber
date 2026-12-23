@@ -13,9 +13,22 @@
     // first running one (or the one switched to). Per-model settings are optional.
     "engines": [
       { "name": "coder", "label": "Qwen3 Coder 30B", "baseUrl": "http://127.0.0.1:8080/v1",
-        "switch": "coder", "compactionPct": 80, "maxParallelSubagents": 2 },
+        "switch": "coder", "compactionPct": 80, "maxParallelSubagents": 2,
+        // Thinking levels (optional): each level lists the request fields that select it on THIS
+        // engine; chats pick a level (header chip or /think), the relay adds its fields to every
+        // chat request, and "default" applies when a chat has none. Engines differ: llama.cpp and
+        // vLLM pass template variables in chat_template_kwargs; others take reasoning_effort.
+        "thinking": {
+          "default": "on",
+          "levels": {
+            "off": { "chat_template_kwargs": { "enable_thinking": false } },
+            "on":  { "chat_template_kwargs": { "enable_thinking": true } }
+          }
+        } },
       { "name": "general", "label": "Gemma 3 27B", "baseUrl": "http://127.0.0.1:8081/v1",
-        "switch": "general", "vision": true }
+        "switch": "general", "vision": true,
+        "thinking": { "default": "medium", "levels": {
+          "low": { "reasoning_effort": "low" }, "medium": { "reasoning_effort": "medium" }, "high": { "reasoning_effort": "high" } } } }
       // { "name": "hosted", "baseUrl": "https://api.example.com/v1", "apiKey": "..." }
     ],
 

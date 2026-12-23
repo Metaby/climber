@@ -135,3 +135,40 @@ test("relay/version: the release version and protocol", async () => {
   assert.match(VERSION, /^\d+\.\d+\.\d+$/);
   relay.close();
 });
+
+test("thinking levels: validated in the config; the gateway adds the chosen level's fields (or the default's)", async () => {
+  assert.throws(() => normalizeRelayConfig({ models: { engines: [{ baseUrl: "http://x/v1", thinking: { levels: {} } }] } }), /levels must be an object/);
+  assert.throws(() => normalizeRelayConfig({ models: { engines: [{ baseUrl: "http://x/v1", thinking: { default: "max", levels: { low: {} } } }] } }), /default "max" is not one of low/);
+  let seen: any = null;
+  const engine = createServer((req, res) => {
+    if (req.url === "/v1/models") { res.end(JSON.stringify({ data: [{ id: "m" }] })); return; }
+    let body = ""; req.on("data", (c) => (body += c));
+    req.on("end", () => { if (req.method === "POST") seen = JSON.parse(body); res.end(JSON.stringify({ ok: true })); });
+  });
+  await new Promise<void>((r) => engine.listen(0, r));
+  const ep = (engine.address() as any).port;
+  const { createRelayServer, defaultDeps } = await import("../index.js");
+  const cfg = normalizeRelayConfig({ models: { engines: [{ name: "e", baseUrl: `http://127.0.0.1:${ep}/v1`, thinking: { default: "high", levels: {
+    off: { chat_template_kwargs: { enable_thinking: false } },
+    low: { chat_template_kwargs: { reasoning_effort: "low" } },
+    high: { chat_template_kwargs: { reasoning_effort: "high" } },
+  } } }] } });
+  const relay = createRelayServer({ ...defaultDeps(":memory:", cfg), trustLoopback: true });
+  await new Promise<void>((r) => relay.listen(0, r));
+  const rp = (relay.address() as any).port;
+  const send = (level?: string) => fetch(`http://127.0.0.1:${rp}/gateway/v1/chat/completions`, {
+    method: "POST", headers: { "content-type": "application/json", ...(level ? { "x-climber-thinking": level } : {}) },
+    body: JSON.stringify({ model: "m", messages: [], chat_template_kwargs: { keep: 1 } }),
+  });
+  await send("low");
+  assert.deepEqual(seen.chat_template_kwargs, { keep: 1, reasoning_effort: "low" }, "merged into the existing object");
+  await send();
+  assert.deepEqual(seen.chat_template_kwargs, { keep: 1, reasoning_effort: "high" }, "no choice: the default");
+  await send("bogus");
+  assert.equal(seen.chat_template_kwargs.reasoning_effort, "high", "a level this engine lacks: the default");
+  await send("off");
+  assert.equal(seen.chat_template_kwargs.enable_thinking, false);
+  const st = await (await fetch(`http://127.0.0.1:${rp}/models`)).json().catch(() => null);
+  if (st?.engines) assert.deepEqual(st.engines[0].thinking, { levels: ["off", "low", "high"], default: "high" });
+  relay.close(); engine.close();
+});

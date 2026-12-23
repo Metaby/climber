@@ -24,6 +24,19 @@ export interface EngineConfig {
   /** While subagents run, the main agent "wait"s for their reports (default) or "continue"s and gets them later. */
   subagentMode?: "wait" | "continue";
   vision?: boolean;
+  /**
+   * Thinking levels this engine offers: each level names the request fields that select it on this
+   * engine (e.g. { "reasoning_effort": "low" } or { "chat_template_kwargs": { "enable_thinking": false } }).
+   * The gateway adds the chosen level's fields to every chat request; without a choice, the default's.
+   */
+  thinking?: ThinkingConfig;
+}
+
+export interface ThinkingConfig {
+  /** Level used when a chat has none (or one this engine lacks). Default: the first level. */
+  default: string;
+  /** Level name -> request fields, in the order they are offered. */
+  levels: Record<string, Record<string, unknown>>;
 }
 
 export interface SwitchHook {
@@ -90,11 +103,24 @@ export function parseJsonc(text: string): any {
   return JSON.parse(out.replace(/,(\s*[}\]])/g, "$1"));
 }
 
+function normalizeThinking(t: any, where: string): ThinkingConfig | undefined {
+  if (t === undefined || t === null) return undefined;
+  const levels = t.levels;
+  if (!levels || typeof levels !== "object" || Array.isArray(levels) || !Object.keys(levels).length) throw new Error(`${where}: levels must be an object of level name -> request fields`);
+  for (const [k, v] of Object.entries(levels)) {
+    if (!v || typeof v !== "object" || Array.isArray(v)) throw new Error(`${where}.levels.${k}: must be an object of request fields`);
+  }
+  const names = Object.keys(levels);
+  if (t.default !== undefined && !names.includes(String(t.default))) throw new Error(`${where}: default "${t.default}" is not one of ${names.join(", ")}`);
+  return { default: t.default !== undefined ? String(t.default) : names[0], levels: levels as Record<string, Record<string, unknown>> };
+}
+
 export function normalizeRelayConfig(raw: any): RelayConfig {
   const r = raw ?? {};
   const engines: EngineConfig[] = (r.models?.engines ?? []).map((e: any, i: number) => {
     if (!e?.baseUrl) throw new Error(`models.engines[${i}]: baseUrl is required`);
-    return { ...e, name: String(e.name ?? `engine${i + 1}`), baseUrl: String(e.baseUrl).replace(/\/+$/, "") };
+    const name = String(e.name ?? `engine${i + 1}`);
+    return { ...e, name, baseUrl: String(e.baseUrl).replace(/\/+$/, ""), thinking: normalizeThinking(e.thinking, `models.engines[${i}] (${name}).thinking`) };
   });
   const mcp: McpServerConfig[] = (r.mcp ?? []).map((m: any, i: number) => {
     if (!["stdio", "http", "searxng", "fetch"].includes(m?.type)) throw new Error(`mcp[${i}]: type must be stdio, http, searxng or fetch`);

@@ -507,6 +507,28 @@ test("a device can archive and restore a chat", async () => {
   assert.equal(await t.prompt(id, "hello again"), "hi");
 });
 
+test("thinking level per chat: offered levels only, sent with every model call, inherited by subagents", async () => {
+  const sent: (string | undefined)[] = [];
+  const llm: Llm = {
+    info: { baseUrl: "fake", id: "fake", contextSize: 100_000, vision: false, thinking: { levels: ["low", "high", "xhigh"], default: "xhigh" } },
+    async stream(_m: ChatMessage[], _t: unknown, _h: StreamHandlers, _s?: AbortSignal, opts?: { thinking?: string }) {
+      sent.push(opts?.thinking);
+      return { content: "ok", reasoning: "", finishReason: "stop", promptTokens: 1, completionTokens: 1, tokPerSec: 1, toolCalls: [] };
+    },
+  } as any;
+  const t = setup(llm);
+  const id = await t.newSession();
+  const before = (await t.sidecar.handle(t.client, { method: "session/thinking", params: { sessionId: id } })) as any;
+  assert.deepEqual(before, { level: "xhigh", levels: ["low", "high", "xhigh"], default: "xhigh", chosen: null });
+  await assert.rejects(t.sidecar.handle(t.client, { method: "session/setThinking", params: { sessionId: id, level: "max" } }), /offers low, high, xhigh/);
+  const set = (await t.sidecar.handle(t.client, { method: "session/setThinking", params: { sessionId: id, level: "low" } })) as any;
+  assert.equal(set.level, "low");
+  await t.prompt(id, "hi");
+  await t.sidecar.handle(t.client, { method: "session/setThinking", params: { sessionId: id, level: "default" } });
+  await t.prompt(id, "again");
+  assert.deepEqual(sent, ["low", undefined], "the chosen level, then none (the relay applies the default)");
+});
+
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {
   const t = setup(new FnLlm(() => ({ content: "hi" })));
   const second = mkdtempSync(join(tmpdir(), "climber-fws4-"));
