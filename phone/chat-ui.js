@@ -291,7 +291,11 @@
       if (old) {
         if (old.classList.contains("open") && el.classList.contains("c-row")) el.classList.add("open");
         old.replaceWith(el);
-      } else log.appendChild(el);
+      } else {
+        // A new day (or the chat's first item): a divider with the date.
+        if (item.at && dayKey(item.at) !== st.lastDay && el.className !== "c-hidden") { log.appendChild(dayDivider(item.at)); st.lastDay = dayKey(item.at); }
+        log.appendChild(el);
+      }
       entry.el = el;
       if (item.kind === "tool" && item.timer) updateLive();
     }
@@ -300,10 +304,22 @@
       panel.classList.toggle("live", [...st.items.values()].some((e) => e.item.kind === "tool" && e.item.timer && !e.item.timer.ended));
     }
 
+    // ---- timestamps: time on messages, a divider when the day changes, the time on hover for rows
+    const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const fullTime = (ms) => new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const dayKey = (ms) => new Date(ms).toDateString();
+    function dayDivider(ms) {
+      const d = new Date(ms), today = new Date(), yesterday = new Date(Date.now() - 86_400_000);
+      const label = d.toDateString() === today.toDateString() ? "Today" : d.toDateString() === yesterday.toDateString() ? "Yesterday"
+        : d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", ...(d.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
+      return h("div", "c-day", label);
+    }
+    function stamp(el, ms) { if (ms) { el.dataset.time = clock(ms); el.title = fullTime(ms); } return el; }
+
     function build(entry) {
       const it = entry.item;
       if (it.kind === "user") {
-        const u = h("div", "c-user", it.text);
+        const u = stamp(h("div", "c-user", it.text), it.at);
         if (it.rewind && !st.readOnly) {
           const b = h("button", "c-rewind", "↶"); b.title = "Rewind to before this message"; b.setAttribute("aria-label", b.title);
           b.onclick = () => rewindDialog(it);
@@ -312,10 +328,11 @@
         return u;
       }
       if (it.kind === "notice") return h("div", "c-notice " + (it.level || ""), it.text);
-      if (it.kind === "assistant") { const d = h("div", "c-assistant"); d.appendChild(markdown(it.text)); return d; }
+      if (it.kind === "assistant") { const d = stamp(h("div", "c-assistant"), it.at); d.appendChild(markdown(it.text)); return d; }
       if (it.kind === "thinking") {
         const row = h("div", "c-row thinking");
         const hd = h("div", "h"); hd.append(h("span", "glyph", "✻"), h("span", "ttl", st.busy && isLast(it.id) ? "Thinking…" : "Thought"), h("span", "sum", ""));
+        if (it.at) hd.title = fullTime(it.at);
         const body = h("div", "body", it.text);
         hd.onclick = () => {
           const stick = nearBottom();
@@ -333,6 +350,7 @@
         const row = h("div", "c-row " + it.status);
         const glyph = { running: "●", waiting: "?", ok: "✓", error: "✗", denied: "⊘" }[it.status] || "•";
         const hd = h("div", "h"); hd.append(h("span", "glyph", glyph), h("span", "ttl", it.title), h("span", "sum", it.summary || (it.status === "running" ? "running…" : it.status === "waiting" ? "waiting for approval" : "")));
+        if (it.at) hd.title = fullTime(it.at);
         if (it.approvedBy === "auto" || it.approvedBy === "side-model" || it.approvedBy === "all" || it.approvedBy === "timer") {
           // Subtle mark: approved without asking (auto mode, allow all) or after the side model checked the command.
           const by = h("span", "c-by " + it.approvedBy, it.approvedBy === "auto" ? "auto-approved" : it.approvedBy === "all" ? "allowed (allow all)" : it.approvedBy === "timer" ? "approved before (timer)" : "approved by side model");
@@ -522,7 +540,7 @@
 
     // ---- public
     async function open(sessionId) {
-      st.sessionId = sessionId; st.items.clear(); st.approvals.clear();
+      st.sessionId = sessionId; st.items.clear(); st.approvals.clear(); st.lastDay = null;
       log.textContent = "";
       if (!sessionId) { setMeta(null); setStatus(null); empty(); void refreshThinking(); return; }
       st.pendingThinking = null; st.pending = { mode: null, scope: null };
@@ -833,7 +851,7 @@
 
     /** Show a saved session without the laptop (device, from the workstation history). */
     function openSnapshot(session, why) {
-      st.sessionId = session.id; st.items.clear(); st.approvals.clear();
+      st.sessionId = session.id; st.items.clear(); st.approvals.clear(); st.lastDay = null;
       log.textContent = "";
       st.panel = session.panel || [];
       setMeta({ id: session.id, title: session.title, approvalMode: session.approvalMode, statusIntervalMin: session.statusIntervalMin });
