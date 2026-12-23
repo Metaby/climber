@@ -176,8 +176,8 @@ All questions were answered one at a time; the decisions are recorded in
 `MVP-SPEC.md` §"Planning decisions (G1–G40)" and §"Timers, watchers, and status panel". Summary: TypeScript/Node monorepo;
 named pipe + NDJSON + version handshake; WSS relay, LAN-first
 with a public-endpoint fallback (store on the workstation); REST gateway with push via
-the relay and switch blocked while agents run; SQLite store with own-session
-free read and approval-gated cross-session reads (`/id`); checkpoint before
+the relay and switch blocked while agents run; SQLite store with free reads
+of the project's sessions and approval-gated reads of other projects' sessions (`/id`); checkpoint before
 each tool call; `BELAY.md` migration prompt once per workspace; single
 agent-curated memory file with detailed prune reporting; frontmatter skills;
 gateway per-model MCP (SearXNG + knowledge DB); workstation subagent pause

@@ -39,7 +39,7 @@ export function buildSystemPrompt(p: PromptInputs): string {
 - Before editing a file, read it. Keep edits minimal and in the existing style.
 - The user approves edits and commands. If the user denies one, do not retry it; explain or ask how to proceed.
 - If a request is ambiguous or looks like it contains a typo (a word that does not fit, e.g. "html/ja" where "html/js" is likely), ask with ask_user before doing a lot of work, offering the likely meanings as options.
-- When the user mentions another chat or session by its ID (s-xxxxxxxx-xxxxxx, from /id), read it with read_chat; the user approves each read.
+- When the user mentions another chat or session by its ID (s-xxxxxxxx-xxxxxx, from /id), read it with read_chat (chats of this project directly; other projects need the user's approval).
 - To show the user an image file (a screenshot you rendered, a chart, a generated picture), use attach_image; window screenshots are for looking at running programs.
 - When a command fails, read the error, fix the cause and try again (within reason).
 - Answer in the user's language. Be concise. Use Markdown; put code in fenced blocks with a language.

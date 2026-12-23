@@ -348,39 +348,40 @@ test("tool rows record who approved them: auto mode, side model or the user", as
   assert.deepEqual(tools, [["write_file", "auto"], ["run_shell", "side-model"], ["run_shell", "user"], ["list_dir", null]]);
 });
 
-test("read_chat: another chat by ID only with approval (also in auto mode); its own chat freely", async () => {
-  let target = "", self = "";
+test("read_chat: chats of the same project freely; another project's chat only with approval (also in auto mode)", async () => {
+  let same = "", other = "", self = "";
   const seen: string[] = [];
   const toolText = (m: ChatMessage[]) => { const t = m[m.length - 1]; return t.role === "tool" ? String(t.content) : ""; };
+  const ids = () => [same, other, other, self, "s-nothere-abc123"];
   const llm = new FnLlm((m, n) => {
-    if (n === 0) return { content: "noted" };
-    if (n === 1 || n === 3 || n === 5 || n === 7) {
-      const id = n === 5 ? self : n === 7 ? "s-nothere-abc123" : target;
-      return { calls: [{ name: "read_chat", args: { id } }] };
-    }
+    if (n < 2) return { content: "noted" };
+    const k = n - 2;
+    if (k % 2 === 0) return { calls: [{ name: "read_chat", args: { id: ids()[k / 2] } }] };
     seen.push(toolText(m));
     return { content: "ok" };
   });
   let approvals = 0;
   const t = setup(llm, { answer: () => ({ approved: ++approvals === 1 }) });
-  target = await t.newSession();
-  await t.prompt(target, "My numbers are 4, 8 and 15");
+  same = await t.newSession();
+  await t.prompt(same, "My numbers are 4, 8 and 15");
+  const elsewhere = mkdtempSync(join(tmpdir(), "climber-fws-other-"));
+  await t.sidecar.handle(t.client, { method: "initialize", params: { kind: "vscode", workspaces: [t.ws, elsewhere] } });
+  other = ((await t.sidecar.handle(t.client, { method: "session/new", params: { workspaceRoot: elsewhere } })) as any).session.id;
+  await t.prompt(other, "Secret plan: 16, 23, 42");
   self = await t.newSession();
   await t.sidecar.handle(t.client, { method: "session/setMode", params: { sessionId: self, mode: "auto" } });
-  await t.prompt(self, "read the other chat");   // approved
-  await t.prompt(self, "read it again");         // denied
-  await t.prompt(self, "read this chat");        // own chat: no approval
-  await t.prompt(self, "read a missing chat");
-  assert.equal(approvals, 2, "each read of another chat asked, also in auto mode; the own chat did not");
+  for (const text of ["read the same-project chat", "read the other project's chat", "again", "read this chat", "read a missing chat"]) await t.prompt(self, text);
+  assert.equal(approvals, 2, "only the two reads of the other project's chat asked, also in auto mode");
   assert.match(seen[0], /User: My numbers are 4, 8 and 15/);
   assert.match(seen[0], /Assistant: noted/);
-  assert.match(seen[1], /denied/i);
-  assert.doesNotMatch(seen[1], /4, 8 and 15/);
-  assert.match(seen[2], /User: read the other chat/);
-  assert.match(seen[3], /no chat with the ID s-nothere-abc123/);
+  assert.match(seen[1], /User: Secret plan: 16, 23, 42/);
+  assert.match(seen[2], /denied/i);
+  assert.doesNotMatch(seen[2], /16, 23, 42/);
+  assert.match(seen[3], /User: read the same-project chat/);
+  assert.match(seen[4], /no chat with the ID s-nothere-abc123/);
   const ap = t.events.find((e) => e.type === "approval") as any;
   assert.equal(ap.approval.kind, "read");
-  assert.deepEqual(ap.approval.forceManual, ["reads another chat"]);
+  assert.deepEqual(ap.approval.forceManual, ["reads a chat from another project"]);
 });
 
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {

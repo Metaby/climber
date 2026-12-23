@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, resolve } from "node:path";
 import { contentText, type ChatMessage, type ContentPart, type Llm, type StreamResult } from "./llm.js";
 import type { Journal } from "./journal.js";
 import { Approvals, type Decision, type PendingApproval } from "./approvals.js";
@@ -759,10 +759,10 @@ export class Agent {
         } })));
     }
 
-    // Read another chat by its ID (/id): approval-gated per request, also in auto mode (spec);
-    // this chat itself needs no approval.
+    // Read another chat by its ID (/id): chats of the same project freely; chats of other projects
+    // only with approval per request, also in auto mode (spec).
     if (kind !== "subagent") {
-      tools.push(fn("read_chat", "Read another Climber chat (session) by its ID, e.g. one the user copied with /id (looks like s-xxxxxxxx-xxxxxx): its messages, your replies there, questions and answers, and one line per tool call. The user must approve each read of another chat. Use it when the user refers to another chat or session.",
+      tools.push(fn("read_chat", "Read another Climber chat (session) by its ID, e.g. one the user copied with /id (looks like s-xxxxxxxx-xxxxxx): its messages, your replies there, questions and answers, and one line per tool call. Chats of this project are read directly; a chat of another project needs the user's approval. Use it when the user refers to another chat or session.",
         { id: { type: "string", description: "The chat's session ID" }, max_chars: { type: "integer", description: "Limit (default 30000); longer transcripts keep the start and the end" } }, ["id"],
         async (a) => {
           const id = String(a.id ?? "").trim().replace(/^["'`]|["'`]$/g, "");
@@ -775,19 +775,21 @@ export class Agent {
           if (!other) throw new Error(`no chat with the ID ${id} on this laptop or in the workstation history`);
           const target = other;
           const limit = Math.max(2000, Math.min(200_000, Number(a.max_chars) || 30_000));
+          const norm = (p: string) => resolve(p).replace(/[\\/]+$/, "").toLowerCase();
+          const sameProject = norm(target.workspaceRoot) === norm(s.workspaceRoot);
           const execute = async (): Promise<ToolOutput> => {
             const text = transcriptText(target, limit);
-            if (target.id !== s.id) this.audit("chat-read", `${s.id} read ${target.id}`);
+            if (target.id !== s.id) this.audit("chat-read", `${s.id} read ${target.id}${sameProject ? "" : " (other project, approved)"}`);
             return { result: text, summary: `"${target.title}" · ${target.items.filter((i) => i.kind === "user").length} message(s)` };
           };
-          if (target.id === s.id) return { execute };
-          const where = target.workspaceRoot === s.workspaceRoot ? "this workspace" : basename(target.workspaceRoot) || target.workspaceRoot;
+          if (sameProject) return { execute };
+          const where = basename(target.workspaceRoot) || target.workspaceRoot;
           return {
             approval: {
               kind: "read", title: `Read the chat "${target.title}"`, summary: `read the chat "${target.title}" (${target.id})`,
               command: `read_chat ${target.id}`,
               detail: `${target.id} · ${where} · ${target.items.filter((i) => i.kind === "user").length} message(s)${target.archived ? " · archived" : ""}`,
-              forceManual: ["reads another chat"],
+              forceManual: ["reads a chat from another project"],
             },
             execute,
           };

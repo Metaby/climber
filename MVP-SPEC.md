@@ -131,7 +131,7 @@
 - **Stack:** TypeScript/Node everywhere; one monorepo.
 - **Transport:** Windows named pipe + NDJSON + version handshake (protocol numbers, previous one accepted for one release; see `docs/PROTOCOL.md`); default pipe permissions, no token. Relay: WSS outbound, LAN-first with automatic fallback to the public endpoint; that endpoint only forwards, the store stays on the workstation.
 - **Gateway:** REST/JSON (`GET /models`, `POST /model/switch`); push notification via the existing relay connection; model switch is blocked while any agent is running (warn, nothing happens). Context preserved on switch, compact if the new context is smaller, vision re-checked.
-- **Store:** SQLite on the relay (history mirror, journal copy, audit, memory, devices); session working copies on the laptop. Agent reads its own session unrestricted; other sessions only with explicit user approval per request (`read_chat` by ID, also in auto mode; messages, replies, questions and one line per tool call); `/id` shows the session's unique ID.
+- **Store:** SQLite on the relay (history mirror, journal copy, audit, memory, devices); session working copies on the laptop. Agent reads its own session and the other sessions of the same project (workspace) unrestricted; sessions of other projects only with explicit user approval per request, also in auto mode (`read_chat` by ID: messages, replies, questions and one line per tool call); `/id` shows the session's unique ID.
 - **Journal:** checkpoint before each tool call; file edits snapshot-restorable; shell side effects flagged, not auto-undone.
 - **Context files:** `BELAY.md` migration prompt once per workspace, suppress on decline until the file changes, re-requestable via `/belay`. User-level file at `%USERPROFILE%\.climber\BELAY.md`.
 - **Memory:** one shared markdown file; agent prunes anything stale (including user edits) but informs the user in detail whenever it prunes.
@@ -166,7 +166,7 @@
 - `BELAY.md`/`.climber/` context loads with workspace-over-user precedence; existing instruction files trigger a migration prompt. Skills load on demand from `.climber/skills/`; MCP tools come from the gateway (web search, knowledge database).
 - Auto-compaction respects gateway per-model thresholds; context usage is visible per session on both clients. Subagents respect gateway parallel limits and workstation pause configuration.
 - Timers/watchers notify only, queue across pause/crash/outage, and wake the session as a new turn; the status panel shows agent progress (event-driven, or at a user-requested periodic interval) separately from the transcript.
-- Cross-session reads are approval-gated; own-session reads are unrestricted; `/id` shows the session's unique ID.
+- Reads of sessions in the same project are unrestricted; reads of other projects' sessions are approval-gated; `/id` shows the session's unique ID.
 - Negative cases: revoked device is denied immediately; expired/stale approvals are rejected; concurrent approve/deny resolves to first decision; sandbox escape attempts (symlink, absolute path) are blocked; stale sidecar restarts after pausing, with manual prompt after two failures.
 
 ## Revisions
@@ -184,3 +184,5 @@
   capture beyond localhost and OS-level sandboxing after the MVP.
 - Relay key only in a header (`?key=` accepted for one more release); stop instead of pause on the
   device; default pipe permissions; vision-less models after screenshots accepted as is.
+- Cross-session reads (`read_chat` by `/id`): sessions of the same project are read freely, only
+  other projects' sessions need approval (the first version asked for every other session).
