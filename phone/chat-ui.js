@@ -223,10 +223,10 @@
       ctx.title = `context ${pct}% (compacts at ${thr}%)`;
       updateSend();
     }
-    /** While the agent works: Stop with an empty input, Send (steering) when there is text. */
+    /** While the agent works: Stop with an empty input, Steer when there is text. */
     function updateSend() {
       const stop = st.busy && !input.value.trim();
-      send.textContent = stop ? "Stop" : "Send";
+      send.textContent = stop ? "Stop" : st.busy ? "Steer" : "Send";
       send.classList.toggle("stop", stop);
       send.title = st.busy && !stop ? "Send it now: the agent reads it before its next step" : "";
     }
