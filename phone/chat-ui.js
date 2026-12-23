@@ -326,12 +326,14 @@
       if (it.answer !== undefined) { card.appendChild(h("div", "ans", "Answered: " + it.answer)); return card; }
       if (st.readOnly) return card;
       if (it.options && it.options.length) {
+        // A stacked list of answers (full width, no button borders).
         const btns = h("div", "opts");
-        for (const o of it.options) {
-          const b = h("button", "c-btn", o);
+        it.options.forEach((o, i) => {
+          const b = h("button", "opt");
+          b.append(h("span", "n", String(i + 1)), h("span", "t", o));
           b.onclick = () => { if (st.busy) return; input.value = o; submit(); };
           btns.appendChild(b);
-        }
+        });
         card.appendChild(btns);
       }
       card.appendChild(h("div", "hint", it.options && it.options.length ? "Tap an answer, or type your own below." : "Type your answer below."));
