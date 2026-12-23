@@ -14,7 +14,7 @@ export interface PromptInputs {
   skills: Skill[];
   memory: string;
   summary: string | null;
-  /** Extra sections (gateway tool instructions, status panel, role notes). */
+  /** Extra sections (gateway tool instructions, role notes); must not change during a turn without need. */
   extra?: string[];
 }
 

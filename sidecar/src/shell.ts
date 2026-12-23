@@ -2,7 +2,7 @@ import { spawn, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 
 export function hashContent(content: string): string {
   return createHash("sha256").update(content).digest("hex");
@@ -164,43 +164,102 @@ export function runShell(
 }
 
 export function isInstallCommand(command: string): boolean {
-  return /\b(npm\s+(i|install|ci|add)|pnpm\s+(i|install|add)|yarn\s+(add|install)|pip3?\s+install|winget|choco|scoop|apt(-get)?\s+install|brew\s+install|go\s+install|cargo\s+install)\b/i.test(command);
+  const has = (tools: string, verbs: string) => new RegExp(`\\b(?:${tools})\\b(?:[^|;&\\n]*?\\s)(?:${verbs})(?![\\w-])`, "i").test(command);
+  return has("npm|pnpm|yarn|bun", "i|install|ci|add|update|upgrade") || /\byarn\s*(?:$|[|;&\n])/i.test(command)
+    || has("pip3?|pipx|poetry|uv|conda|mamba|gem|go|cargo|composer|brew|apt|apt-get|dnf|yum|deno", "install|add|sync|require")
+    || has("go", "get") || has("apk", "add") || has("dotnet", "add|install") || /\bpacman\s+-S/.test(command)
+    || /\b(winget|choco|scoop)\b/i.test(command);
 }
 
 /**
- * Git commands that change history, the working tree's branch, a remote, or run git hooks:
- * always a human decision, also in auto mode (spec: no push without approval). Options
- * before the subcommand (`git -C dir commit`) are covered; a false positive only means a question.
+ * Git commands that change history, branches, tags, stashes or a remote, discard uncommitted work,
+ * or run git hooks: always a human decision, also in auto mode (spec: no push without approval).
+ * Options before the subcommand (`git -C dir commit`) are covered; a false positive only means a question.
  */
 export function isGitHookRisk(command: string): boolean {
-  return /\bgit\b[^|;&\n]*?\s(commit|push|pull|merge|rebase|checkout|switch|cherry-pick|revert|am|reset|clean)\b/i.test(command)
+  const git = (rest: string) => new RegExp(`\\bgit\\b[^|;&\\n]*?\\s${rest}`).test(command);
+  return git("(?:commit|push|pull|merge|rebase|checkout|switch|cherry-pick|revert|am|reset|clean|restore|update-ref|filter-branch|filter-repo)\\b")
+    || git("stash(?!@)(?!\\s+(?:list|show)\\b)(?![\\w-])")
+    || git("branch\\s[^|;&\\n]*?(?<=\\s)(?:-[a-zA-Z]*[dDmMcCfu]|--(?:delete|move|copy|force|set-upstream-to|unset-upstream))")
+    || git("tag\\s+(?!-l\\b|--list\\b|-n|--contains\\b|--no-contains\\b|--points-at\\b|--merged\\b|--no-merged\\b|--sort\\b|--format\\b|[|;&>]|\\d?>)\\S")
+    || git("remote\\s+(?:add|remove|rm|rename|set-\\w+|prune|update)\\b")
+    || git("reflog\\s+(?:expire|delete)\\b") || git("worktree\\s+(?:add|remove|move|prune)\\b")
     || /\b(core\.hooksPath|pre-commit|husky)\b/i.test(command);
 }
 
+/** Home folder and working directory written as ~, $HOME, %USERPROFILE%, $env:APPDATA, $PWD, $(pwd). */
+function expandPlaces(command: string): string {
+  const home = homedir().replace(/\\/g, "/");
+  const vars: Record<string, string | undefined> = {
+    HOME: home, USERPROFILE: home, HOMEPATH: home, APPDATA: process.env.APPDATA, LOCALAPPDATA: process.env.LOCALAPPDATA, PWD: ".",
+  };
+  // A space where the path would otherwise stick to an option or list (-I$HOME, a:~/b).
+  const put = (at: number, v: string) => (/[\w:+.\/-]/.test(command[at - 1] ?? "") ? " " : "") + v.replace(/\\/g, "/");
+  command = command.replace(/\$\(pwd\)/g, ".");
+  command = command.replace(/\$\{(\w+)\}|\$env:(\w+)|\$(\w+)|%(\w+)%/gi, (m, a, b, c, d, at: number) => {
+    const v = vars[String(a ?? b ?? c ?? d).toUpperCase()];
+    return v ? put(at, v) : m;
+  });
+  return command.replace(/(?<![^\s=:"'`(;|&<>])~(?=[\\/])|(?<!\S)~(?=$|[\s;|&)])/g, (_m, at: number) => put(at, home));
+}
+
 /**
- * Absolute paths in a command that point outside the workspace (forces manual approval).
+ * The parts of a command with the folder each runs in, so `cd sub && npm test && cd ..` is not
+ * taken for leaving the workspace. Only for plain `a && b` chains, where a failed cd stops the
+ * rest; anything else counts from the workspace root (then ".." means a question).
+ */
+function commandParts(command: string, root: string): { text: string; cwd: string }[] {
+  const plain = command.replace(/\d?>&\d?/g, " ");
+  const quotedChain = /"[^"]*&&[^"]*"|'[^']*&&[^']*'/.test(plain);
+  if (quotedChain || /[;\n()`]|\|\||(?<!&)&(?!&)/.test(plain)) return [{ text: command, cwd: root }];
+  let cwd = root;
+  return command.split("&&").map((text) => {
+    const part = { text, cwd };
+    const cd = /^\s*cd\s+(?:"([^"$]+)"|'([^']+)'|([^\s"'$|<>*?]+))\s*$/.exec(text);
+    const to = cd ? cd[1] ?? cd[2] ?? cd[3] : null;
+    if (to === "-") cwd = root;
+    else if (to) cwd = resolve(cwd, driveLetter(to));
+    return part;
+  });
+}
+
+const driveLetter = (p: string) => (process.platform === "win32" ? p.replace(/^\/([a-z])(?=\/|$)/i, (_m, d: string) => `${d.toUpperCase()}:/`) : p);
+
+/**
+ * Paths in a command that point outside the workspace (forces manual approval): absolute ones,
+ * the home folder (~, $HOME, ...) and relative ones that climb out with "..".
  * Quoted paths may contain spaces ("C:/Projekte/Local AI/x"); URLs (http://, file://) are not
  * paths; installed-program and temp locations are not "outside" (running a program or using a
  * temp file is not touching the user's data; the side model still judges the command).
+ * This reads the text of the command: paths that a script or a variable builds are not seen.
  */
 export function outsidePaths(command: string, workspaceRoot: string): string[] {
-  const PATH = /^(?:[A-Za-z]:[\\/]|\/[a-z]\/)/;
-  const found: string[] = [];
-  // Quoted strings first (they may contain spaces), then the rest of the command.
-  const rest = command.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (_m, dq?: string, sq?: string) => {
-    const v = (dq ?? sq ?? "").trim();
-    if (PATH.test(v)) found.push(v);
-    return " ";
-  });
-  for (const m of rest.matchAll(/(?<![\w+.:\/-])(?:[A-Za-z]:[\\/][^\s"'`;|&<>]*|\/[a-z]\/[^\s"'`;|&<>]*)/gi)) found.push(m[0]);
-  const root = resolve(workspaceRoot).toLowerCase();
+  const DRIVE = /(?<![\w+.:\/-])(?:[A-Za-z]:[\\/][^\s"'`;|&<>]*|\/[a-z]\/[^\s"'`;|&<>]*)/gi;
+  const UNIX = /(?<![\w+.:\/$}-])\/(?:home|root|etc|var|mnt|media|srv|boot|proc|sys|Users|Volumes|Library)(?![\w.-])[^\s"'`;|&<>()]*/g;
+  const UP = /(?<![^\s=(<>;|&])(?:[^\s"'`;|&<>()=]*[\\/])?\.\.(?:[\\/][^\s"'`;|&<>()]*)?(?=$|[\s;|&<>)])/g;
+  const QUOTED = /^(?:[A-Za-z]:[\\/]|\/[a-z]\/|\/(?:home|root|etc|var|mnt|media|srv|boot|proc|sys|Users|Volumes|Library)(?:\/|$)|(?:[^\s]*[\\/])?\.\.(?:[\\/]|$))/;
+  const root = resolve(workspaceRoot);
+  const found: { shown: string; full: string }[] = [];
+  const expanded = expandPlaces(command);
+  // bash -c "...", powershell -Command "...": the quoted text is a command itself.
+  const nested = /\b(?:bash|sh|zsh|pwsh|powershell|cmd)(?:\.exe)?\b[^|;&\n"']*\s(?:-\w*c|-command|\/\/?c)\s/i.test(command);
+  for (const { text, cwd } of commandParts(expanded, root)) {
+    const add = (p: string) => { found.push({ shown: p, full: resolve(cwd, driveLetter(p)) }); };
+    const scan = (s: string) => { for (const re of [DRIVE, UNIX, UP]) for (const m of s.matchAll(re)) add(m[0]); };
+    // Quoted strings first (they may contain spaces), then the rest of the command.
+    scan(text.replace(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g, (_m, dq?: string, sq?: string) => {
+      const v = (dq ?? sq ?? "").trim();
+      if (QUOTED.test(v)) add(v);
+      return " ";
+    }));
+    if (nested) scan(text.replace(/["']/g, " "));
+  }
+  if (/(?:^|[;&|\n(])\s*cd\s*(?=$|[;&|\n)])/.test(command)) found.push({ shown: homedir(), full: homedir() }); // bare cd: home
   const exempt = programLocations().map((d) => d.toLowerCase());
-  return [...new Set(found)].filter((p) => {
-    const win = resolve(p.replace(/^\/([a-z])\//i, (_m, d: string) => `${d.toUpperCase()}:\\`)).toLowerCase();
-    const inside = (dir: string) => { const rel = relative(dir, win); return !rel.startsWith("..") && !isAbsolute(rel); };
-    if (inside(root)) return false;
-    return !exempt.some(inside);
-  });
+  return [...new Set(found.filter(({ full }) => {
+    const inside = (dir: string) => { const rel = relative(dir, full.toLowerCase()); return !rel.startsWith("..") && !isAbsolute(rel); };
+    return !inside(root.toLowerCase()) && !exempt.some(inside);
+  }).map((x) => x.shown))];
 }
 
 /** Installed programs and temp: referencing these does not count as leaving the workspace. */

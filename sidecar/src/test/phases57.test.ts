@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { homedir } from "node:os";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { assessCommand, sandboxEnv, isInstallCommand, isGitHookRisk } from "../shell.js";
@@ -21,15 +23,19 @@ test("sandbox env drops inherited secrets", () => {
 
 test("git commands that change history or remotes are detected", () => {
   for (const c of ["git commit -m x", "git push origin main", "git -C sub push", "git pull", "git merge dev", "git rebase main",
-    "git checkout -b x", "git switch main", "git reset --hard", "git cherry-pick abc", "npm test && git commit -am wip", "git config core.hooksPath .h"]) {
+    "git checkout -b x", "git switch main", "git reset --hard", "git cherry-pick abc", "npm test && git commit -am wip", "git config core.hooksPath .h",
+    "git restore .", "git stash", "git stash drop", "git stash && npm test", "git branch -D x", "git branch --delete x", "git branch -m a b", "git tag v1", "git tag -d v1",
+    "git remote add o url", "git remote set-url origin x", "git worktree remove x", "git reflog expire --all"]) {
     assert.equal(isGitHookRisk(c), true, c);
   }
-  for (const c of ["git status", "git diff", "git log --oneline -5", "git branch", "git show HEAD", "npm run build"]) assert.equal(isGitHookRisk(c), false, c);
+  for (const c of ["git status", "git diff", "git log --oneline -5", "git branch", "git show HEAD", "npm run build",
+    "git stash list", "git stash show -p", "git show stash@{0}", "git branch -a", "git branch -vv", "git branch --show-current", "git branch | grep dev", "git tag", "git tag -l", "git tag | tail -3", "git tag 2>/dev/null", "git remote -v", "git worktree list", "git reflog"]) assert.equal(isGitHookRisk(c), false, c);
 });
 
 test("install commands detected", () => {
   assert.equal(isInstallCommand("npm install lodash"), true);
-  assert.equal(isInstallCommand("ls -la"), false);
+  for (const c of ["bun add x", "uv add x", "uv sync", "uv pip install x", "npm --prefix app ci", "yarn", "poetry add x", "go get x", "dotnet add package x", "python -m pip install x"]) assert.equal(isInstallCommand(c), true, c);
+  for (const c of ["ls -la", "npm test", "npm run install-check", "yarn build", "go test ./...", "uv run pytest", "npx tsc", "cargo build", "dotnet build"]) assert.equal(isInstallCommand(c), false, c);
 });
 
 test("skill frontmatter parses", () => {
@@ -37,6 +43,8 @@ test("skill frontmatter parses", () => {
   assert.equal(skill?.name, "demo");
   assert.deepEqual(skill?.triggers, ["demo"]);
   assert.equal(parseSkillFile("no frontmatter"), null);
+  const crlf = parseSkillFile("\uFEFF---\r\nname: demo\r\ndescription: does things\r\n---\r\nBody.\r\n");
+  assert.equal(crlf?.description, "does things", "Windows line endings and BOM");
 });
 
 test("placeholder titles are mountain+weather", () => {
@@ -78,6 +86,21 @@ test("outside-path check: spaces, URLs, program locations; kills by name are fla
   assert.equal(killsByName("Stop-Process -Name chrome -Force"), "chrome");
   assert.equal(killsByName("Get-Process chrome | Stop-Process"), "chrome");
   assert.equal(killsByName("kill 1234"), null, "a pid is the agent's own process, not a name");
+});
+
+test("outside-path check: home folder, climbing out with .., Unix paths, nested shells", async () => {
+  const { outsidePaths } = await import("../shell.js");
+  const ws = join(homedir(), "Projekte", "app");
+  for (const c of ["cat ~/.ssh/id_rsa", "cat $HOME/.ssh/id_rsa", 'cat "$HOME/.ssh/id_rsa"', 'cat "${HOME}"/.ssh/id_rsa', "ls ~", "cp --to=~/x a", "gcc -I$HOME/inc a.c",
+    "cat $env:USERPROFILE/.ssh/id_rsa", "type %USERPROFILE%\\x.txt", "cat ../other/x", "cat src/../../x", 'cat "../my docs/x"', "cat $PWD/../x", "cat $(pwd)/../x", "ls ..",
+    "cat /etc/passwd", "rm -rf /home/someone/x", 'cat "/etc/passwd"', "bash -c 'cat ~/.ssh/id_rsa'", 'bash -lc "ls && cat ../x"', "cd && cat .ssh/id_rsa",
+    "cd src && cat ../../x", "cd src; cat ../x", "(cd src) && cat ../x", "cd src || cat ../x", "cd src | cat ../x", "cd src && cd - && cat ../x", "cd .. && ls"]) {
+    assert.ok(outsidePaths(c, ws).length > 0, `must ask: ${c}`);
+  }
+  for (const c of ["npm test", "cat src/../README.md", "cd src && npm test && cd ..", "cd src && npm test 2>&1 | tail -5 && cat ../README.md", "git diff main..HEAD", "git diff HEAD~2", "go test ./...",
+    "cat $HOME/Projekte/app/x", "cat ~/Projekte/app/x", "awk '$1 ~ /x/' a.txt", "sed 's/a/b/' x", "curl http://localhost:3000/home/x", "ls > /dev/null", "cat src/etc/x", "echo done..."]) {
+    assert.deepEqual(outsidePaths(c, ws), [], `must not ask: ${c}`);
+  }
 });
 
 test("judge prompt names the workspace and the shell", async () => {

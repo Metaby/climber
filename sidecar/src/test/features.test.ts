@@ -165,6 +165,25 @@ test("timers wake the session as a new turn; status panel is separate from the t
   assert.ok(items.some((i) => i.kind === "user" && i.text.startsWith("⏰") && /check the build/.test(i.text)));
 });
 
+test("the system prompt stays the same during a turn (status panel, memory), so the engine can reuse its cache", async () => {
+  const systems: string[] = [];
+  const llm = new FnLlm((m, n) => {
+    systems.push(String(m[0].content));
+    if (n === 0) return { calls: [{ name: "update_status", args: { phase: "phase-one", text: "started" } }, { name: "remember", args: { note: "likes tabs" } }] };
+    if (n === 1) return { calls: [{ name: "update_status", args: { phase: "phase-two", text: "halfway" } }] };
+    return { content: "ok" };
+  });
+  const t = setup(llm);
+  const id = await t.newSession();
+  await t.prompt(id, "go");
+  assert.equal(systems.length, 3);
+  assert.equal(new Set(systems).size, 1);
+  await t.prompt(id, "next");
+  assert.match(systems[3], /likes tabs/, "the next turn sees the new memory");
+  await t.sidecar.handle(t.client, { method: "session/compact", params: { sessionId: id } });
+  assert.match(t.sidecar.store.get(id)!.summary ?? "", /phase-two — halfway/, "the panel survives compaction");
+});
+
 test("periodic status updates need the user's confirmation", async () => {
   const llm = new FnLlm((_m, n) => (n === 0 ? { calls: [{ name: "schedule_status_updates", args: { minutes: 15 } }] } : { content: "ok" }));
   const t = setup(llm);

@@ -94,7 +94,9 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
   receives only over the LAN. Devices need a device secret from pairing.
 - File tools are confined to the workspace (symlinks out are refused); shell commands run in the
   workspace with an allowlisted environment and need approval; installs, paths outside the
-  workspace and git commands that change history or remotes always ask, even in auto mode.
+  workspace and git commands that change history or remotes or discard work always ask, even in
+  auto mode. These checks read the command text: they are a guard, not an OS-level sandbox, and do
+  not see what a script or program does once it runs.
 - Host access (`/host`, per chat, confirmed) lifts the workspace boundary for that chat only.
 - Every applied edit keeps a snapshot for Undo (laptop, 7 days).
 - The relay key travels in the `x-climber-key` header; the parts check each other's protocol

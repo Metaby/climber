@@ -162,6 +162,10 @@ export interface ToolHost {
   extra?: ExtraTool[];
 }
 
+/** The file uses Windows line endings throughout (no lone "\n"). */
+const isCrlf = (s: string) => s.includes("\r\n") && !/(^|[^\r])\n/.test(s);
+const toCrlf = (s: string) => s.replace(/\r?\n/g, "\r\n");
+
 /** Write `proposed` (or only the accepted hunks of it) and describe what happened. */
 function writeWithHunks(ws: Workspace, full: string, old: string | null, proposed: string, hunks: Hunk[], mask: boolean[] | undefined, verb: string): ToolOutput {
   const rel = ws.rel(full);
@@ -372,9 +376,10 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
     }
     case "write_file": {
       const p = str(args.path, "path");
-      const content = str(args.content, "content");
       const full = ws.resolve(p);
       const old = ws.checkFresh(full);
+      // The model writes "\n"; an existing Windows file keeps its line endings.
+      const content = old !== null && isCrlf(old) ? toCrlf(str(args.content, "content")) : str(args.content, "content");
       const diff = lineDiff(old ?? "", content);
       const st = diffStats(diff);
       const verb = old === null ? "Create" : "Overwrite";
@@ -392,12 +397,15 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
     }
     case "edit_file": {
       const p = str(args.path, "path");
-      const oldStr = str(args.old_string, "old_string");
-      const newStr = str(args.new_string, "new_string");
+      let oldStr = str(args.old_string, "old_string");
+      let newStr = str(args.new_string, "new_string");
       const full = ws.resolve(p);
       if (!existsSync(full)) throw new Error(`${p} does not exist; use write_file to create it`);
       const current = ws.checkFresh(full)!;
       if (oldStr === newStr) throw new Error("old_string and new_string are identical");
+      // read_file shows lines without "\r", so the model's text never has it: match and write the
+      // file's own line endings (in a file with mixed endings: those of the matched place).
+      if (isCrlf(current) || (!current.includes(oldStr) && current.includes(toCrlf(oldStr)))) { oldStr = toCrlf(oldStr); newStr = toCrlf(newStr); }
       const count = oldStr ? current.split(oldStr).length - 1 : 0;
       if (count === 0) throw new Error(`old_string not found in ${p}; read the file and copy the text exactly`);
       if (count > 1 && !args.replace_all) throw new Error(`old_string occurs ${count} times in ${p}; add surrounding lines to make it unique or set replace_all`);

@@ -9,7 +9,8 @@ export interface Skill {
 }
 
 /** Skills (G13): `.climber/skills/<name>/SKILL.md` with YAML frontmatter. */
-export function parseSkillFile(text: string): Skill | null {
+export function parseSkillFile(raw: string): Skill | null {
+  const text = raw.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n"); // Windows line endings and BOM
   const m = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/.exec(text);
   if (!m) return null;
   const meta: Record<string, string | string[]> = {};

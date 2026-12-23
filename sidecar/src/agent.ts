@@ -385,6 +385,10 @@ export class Agent {
     };
     const tools = toolSpecs(host);
     const maxRounds = this.d.maxToolRounds ?? 80;
+    // The system prompt is the start of every request: if it changes, the engine has to process the
+    // whole context again. So the memory is read once per turn (a note saved during the turn is in
+    // the conversation anyway), and the status panel is not part of it (see maybeCompact).
+    const memory = await this.d.memory.get().catch(() => "");
     const runStarted = Date.now();
 
     try {
@@ -400,13 +404,11 @@ export class Agent {
         }
 
         if (round > 0) this.takeSteer(s, run);
-        const memory = await this.d.memory.get().catch(() => "");
         const system = buildSystemPrompt({
           workspaceRoot: s.workspaceRoot, modelId: llm.info.id, skills: host.skills, memory, summary: s.summary,
           extra: [
             ...mcp.instructions,
             ...(s.hostAccess ? ["Host access is ON for this session (the user opted in): file tools accept absolute paths outside the workspace, and shell commands are not sandboxed (full environment, no workspace boundary). Still work inside the workspace unless the task needs more, and say so when you touch anything outside it."] : []),
-            ...(s.panel?.length ? [`Current status panel (written by you): ${s.panel[s.panel.length - 1].phase} — ${s.panel[s.panel.length - 1].text}`] : []),
             ...(kind === "subagent" ? ["You are a subagent: do the task you were given and finish with a concise report for the agent that started you. You cannot ask the user questions."] : []),
           ],
         });
@@ -1028,7 +1030,9 @@ export class Agent {
       { role: "system", content: "You compress coding-agent conversations. Write a dense summary that lets the agent continue: the user's goals and requests, decisions, files created or changed (with paths), commands run and their results, open problems and next steps. Use bullet points." },
       { role: "user", content: `${s.summary ? `Earlier summary:\n${s.summary}\n\n` : ""}Conversation to summarize:\n${transcript.slice(-150_000)}` },
     ], signal);
-    s.summary = summary.trim();
+    // The update_status calls may be among the summarized messages: keep the panel's last entry.
+    const panel = s.panel?.at(-1);
+    s.summary = summary.trim() + (panel ? `\n\nStatus panel at this point (written by you): ${panel.phase} — ${panel.text}` : "");
     s.messages = msgs.slice(split);
     if (s.messages[0]?.role !== "user") s.messages.unshift({ role: "user", content: "(Continue the task from the summary above.)" });
     s.contextTokens = Math.round(s.contextTokens * 0.3);

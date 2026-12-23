@@ -129,6 +129,27 @@ test("edit_file requires a prior read and a unique match", async () => {
   assert.equal(readFileSync(join(t.ws, "f.txt"), "utf8"), "a = 2\nalpha\n");
 });
 
+test("Windows line endings: multi-line edits match and the file keeps its endings", async () => {
+  const t = setup([
+    { calls: [{ name: "read_file", args: { path: "w.txt" } }, { name: "read_file", args: { path: "mixed.txt" } }] },
+    { calls: [{ name: "edit_file", args: { path: "w.txt", old_string: "one\ntwo", new_string: "1\n2\n2b" } }] },
+    { calls: [{ name: "edit_file", args: { path: "w.txt", old_string: "three", new_string: "3\n4" } }] },
+    { calls: [{ name: "edit_file", args: { path: "mixed.txt", old_string: "c\nd", new_string: "C\nD" } }] },
+    { content: "done" },
+  ]);
+  writeFileSync(join(t.ws, "w.txt"), "one\r\ntwo\r\nthree\r\n");
+  writeFileSync(join(t.ws, "mixed.txt"), "a\nb\nc\r\nd\r\n");
+  const id = await newSession(t);
+  await prompt(t, id, "edit");
+  assert.equal(readFileSync(join(t.ws, "w.txt"), "utf8"), "1\r\n2\r\n2b\r\n3\r\n4\r\n");
+  assert.equal(readFileSync(join(t.ws, "mixed.txt"), "utf8"), "a\nb\nC\r\nD\r\n");
+
+  const o = setup([{ calls: [{ name: "read_file", args: { path: "w.txt" } }] }, { calls: [{ name: "write_file", args: { path: "w.txt", content: "a\nB\n" } }] }, { content: "done" }]);
+  writeFileSync(join(o.ws, "w.txt"), "a\r\nb\r\n");
+  await prompt(o, await newSession(o), "overwrite");
+  assert.equal(readFileSync(join(o.ws, "w.txt"), "utf8"), "a\r\nB\r\n");
+});
+
 test("run_shell runs approved commands and returns real output", async () => {
   const t = setup([{ calls: [{ name: "run_shell", args: { command: "echo climber-shell-ok" } }] }, { content: "ran it" }]);
   const id = await newSession(t);
