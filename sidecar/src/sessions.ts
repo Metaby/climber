@@ -191,3 +191,18 @@ export function repairToolPairs(messages: ChatMessage[]): void {
     }
   }
 }
+
+/** A chat as plain text for read_chat: messages, replies, questions and one line per tool call. */
+export function transcriptText(s: Session, limit = 30_000): string {
+  const lines = [`Chat "${s.title}" (${s.id}) in ${s.workspaceRoot}, started ${new Date(s.createdAtMs).toISOString().slice(0, 16).replace("T", " ")} UTC${s.archived ? ", archived" : ""}.`, ""];
+  for (const it of s.items) {
+    if (it.kind === "user") lines.push(`User: ${it.text}`, "");
+    else if (it.kind === "assistant") lines.push(`Assistant: ${it.text}`, "");
+    else if (it.kind === "question") lines.push(`Assistant asked: ${it.text}${it.options?.length ? ` [${it.options.join(" | ")}]` : ""}${it.answer !== undefined ? `\nUser answered: ${it.answer}` : ""}`, "");
+    else if (it.kind === "tool") lines.push(`  (tool ${it.status}) ${it.title}${it.summary ? ` — ${it.summary}` : ""}`);
+  }
+  const text = lines.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (text.length <= limit) return text;
+  const head = Math.floor(limit * 0.4), tail = limit - head;
+  return `${text.slice(0, head)}\n\n[… ${text.length - head - tail} characters omitted …]\n\n${text.slice(-tail)}`;
+}

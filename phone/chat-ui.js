@@ -344,10 +344,10 @@
       for (const why of ap.forceManual || []) card.appendChild(h("div", "why", "⚠ " + why));
       if (ap.kind === "shell") card.appendChild(h("div", "cmd", ap.command));
       if (ap.kind === "shell" && ap.detail) card.appendChild(h("div", "cmd", ap.detail));
-      if (ap.kind === "mcp" && ap.detail) card.appendChild(h("div", "cmd", ap.detail));
+      if ((ap.kind === "mcp" || ap.kind === "read") && ap.detail) card.appendChild(h("div", "cmd", ap.detail));
       const hunks = ap.kind === "edit" && ap.hunks && ap.hunks.length > 1 ? ap.hunks : null;
       const btns = h("div", "btns");
-      const yes = h("button", "c-btn primary", ap.kind === "shell" ? "Run" : ap.kind === "status" ? "Confirm" : ap.kind === "screenshot" ? "Capture" : ap.kind === "mcp" ? "Allow" : "Apply");
+      const yes = h("button", "c-btn primary", ap.kind === "shell" ? "Run" : ap.kind === "status" ? "Confirm" : ap.kind === "screenshot" ? "Capture" : ap.kind === "mcp" || ap.kind === "read" ? "Allow" : "Apply");
       const no = h("button", "c-btn danger", "Deny");
       if (hunks) {
         const mask = st.hunkMask.get(ap.id) || hunks.map(() => true);

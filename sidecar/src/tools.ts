@@ -102,7 +102,7 @@ export { Workspace as FileTools };
 // ---------------------------------------------------------------- tool model
 
 export interface ApprovalInfo {
-  kind: "edit" | "shell" | "mcp" | "screenshot" | "status";
+  kind: "edit" | "shell" | "mcp" | "screenshot" | "status" | "read";
   title: string;
   /** Short line for summaries (device, notifications). */
   summary: string;

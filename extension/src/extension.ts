@@ -497,7 +497,7 @@ function notifyApproval(sessionId: string, ap: any): void {
   const panel = [...ChatPanel.panels].find((p) => p.sessionId === sessionId);
   if (panel?.panel.active && vscode.window.state.focused) return;
   const what = ap.kind === "shell" ? `run \`${ap.command}\`` : ap.summary;
-  void vscode.window.showInformationMessage(`Climber wants to ${what}`, ap.kind === "shell" ? "Run" : "Apply", "Deny", "Show").then((pick) => {
+  void vscode.window.showInformationMessage(`Climber wants to ${what}`, ap.kind === "shell" ? "Run" : ap.kind === "read" || ap.kind === "mcp" ? "Allow" : "Apply", "Deny", "Show").then((pick) => {
     if (pick === "Show" || !pick) { if (pick) ChatPanel.create(sessionId); return; }
     void client.call("approval/respond", { id: ap.id, approved: pick !== "Deny", contentHash: ap.contentHash });
   });

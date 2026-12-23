@@ -1,9 +1,9 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { extname, join } from "node:path";
+import { basename, extname, join } from "node:path";
 import { contentText, type ChatMessage, type ContentPart, type Llm, type StreamResult } from "./llm.js";
 import type { Journal } from "./journal.js";
 import { Approvals, type Decision, type PendingApproval } from "./approvals.js";
-import { meta, type Session, type SessionMeta, type SessionStore, type StatusEntry, type TranscriptItem } from "./sessions.js";
+import { meta, transcriptText, type Session, type SessionMeta, type SessionStore, type StatusEntry, type TranscriptItem } from "./sessions.js";
 import { prepareCall, toolSpecs, Workspace, type ApprovalInfo, type ExtraTool, type PreparedCall, type ToolHost, type ToolOutput } from "./tools.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { loadSkills } from "./skills.js";
@@ -759,6 +759,41 @@ export class Agent {
         } })));
     }
 
+    // Read another chat by its ID (/id): approval-gated per request, also in auto mode (spec);
+    // this chat itself needs no approval.
+    if (kind !== "subagent") {
+      tools.push(fn("read_chat", "Read another Climber chat (session) by its ID, e.g. one the user copied with /id (looks like s-xxxxxxxx-xxxxxx): its messages, your replies there, questions and answers, and one line per tool call. The user must approve each read of another chat. Use it when the user refers to another chat or session.",
+        { id: { type: "string", description: "The chat's session ID" }, max_chars: { type: "integer", description: "Limit (default 30000); longer transcripts keep the start and the end" } }, ["id"],
+        async (a) => {
+          const id = String(a.id ?? "").trim().replace(/^["'`]|["'`]$/g, "");
+          if (!/^s-[a-z0-9]+-[a-z0-9]+$/i.test(id)) throw new Error(`"${id}" is not a chat ID (they look like s-xxxxxxxx-xxxxxx; /id shows one)`);
+          let other: Session | undefined = this.d.store.get(id);
+          if (!other && this.d.relay) {
+            const r = await this.d.relay.call<{ data: string | null }>("history/get", { id }).catch(() => null);
+            if (r?.data) try { other = JSON.parse(r.data) as Session; } catch { /* unreadable */ }
+          }
+          if (!other) throw new Error(`no chat with the ID ${id} on this laptop or in the workstation history`);
+          const target = other;
+          const limit = Math.max(2000, Math.min(200_000, Number(a.max_chars) || 30_000));
+          const execute = async (): Promise<ToolOutput> => {
+            const text = transcriptText(target, limit);
+            if (target.id !== s.id) this.audit("chat-read", `${s.id} read ${target.id}`);
+            return { result: text, summary: `"${target.title}" · ${target.items.filter((i) => i.kind === "user").length} message(s)` };
+          };
+          if (target.id === s.id) return { execute };
+          const where = target.workspaceRoot === s.workspaceRoot ? "this workspace" : basename(target.workspaceRoot) || target.workspaceRoot;
+          return {
+            approval: {
+              kind: "read", title: `Read the chat "${target.title}"`, summary: `read the chat "${target.title}" (${target.id})`,
+              command: `read_chat ${target.id}`,
+              detail: `${target.id} · ${where} · ${target.items.filter((i) => i.kind === "user").length} message(s)${target.archived ? " · archived" : ""}`,
+              forceManual: ["reads another chat"],
+            },
+            execute,
+          };
+        }));
+    }
+
     // Show an image file from the workspace in the chat (and to the model, when it has vision).
     const attachImage = async (full: string, captionIn: string, note = ""): Promise<ToolOutput> => {
       const ws = this.ws(s);
@@ -1027,6 +1062,8 @@ function toolTitle(name: string, a: Record<string, any>): string {
     case "set_timer": return `Timer ${a.minutes ?? "?"} min`;
     case "watch": return `Watch ${a.kind ?? ""} ${a.target ?? ""}`;
     case "screenshot": return `Screenshot ${a.window ?? "VS Code"}`;
+    case "read_chat": return `Read chat ${a.id ?? ""}`;
+    case "attach_image": return `Image ${a.path ?? ""}`;
     default: return name;
   }
 }
