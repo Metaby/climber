@@ -398,15 +398,9 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         if (relay) void relay.audit(s.hostAccess ? "host-access-on" : "host-access-off", `${s.id} (by ${client.kind === "relay" ? "device" : client.kind})`).catch(() => {});
         return { session: meta(s) };
       }
-      case "session/setStatusInterval": {
-        // User-requested periodic status updates (G46): the user sets them directly (/status N).
-        const s = requireSession(p.sessionId);
-        const minutes = Math.max(0, Math.min(1440, Number(p.minutes) || 0));
-        s.statusIntervalMin = minutes || undefined;
-        store.saveNow(s);
-        emit(s.id, { type: "meta", session: meta(s) });
-        return { session: meta(s) };
-      }
+      case "session/setStatusInterval":
+        // Replaced by status timers; older device apps may still send it.
+        throw new Error("periodic status updates are now status timers: /timer every 5m <what to check>");
       case "session/rename": {
         const s = requireSession(p.sessionId);
         s.title = String(p.title ?? s.title).slice(0, 80); s.titled = true;

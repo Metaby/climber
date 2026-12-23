@@ -720,12 +720,6 @@ export class Agent {
         if (round >= maxRounds) { this.notice(s, `Stopped after ${maxRounds} tool rounds. Send "continue" to go on.`, "warn"); break; }
         await this.maybeCompact(s, llm, run, signal);
 
-        // User-requested periodic status updates (spec G46), injected into long turns.
-        if (s.statusIntervalMin && round > 0 && Date.now() - Math.max(s.lastStatusAt ?? 0, runStarted) >= s.statusIntervalMin * 60_000) {
-          s.lastStatusAt = Date.now();
-          s.messages.push({ role: "user", content: `[Periodic status update due (every ${s.statusIntervalMin} min, requested by the user): call update_status with a short, clean progress summary, then continue the task.]` });
-        }
-
         if (round > 0) this.takeSteer(s, run);
         const system = buildSystemPrompt({
           workspaceRoot: s.workspaceRoot, modelId: llm.info.id, skills: host.skills, memory, summary: s.summary,
@@ -1103,23 +1097,6 @@ export class Agent {
         this.d.emit(s.parentId ?? s.id, { type: "panel", entries: s.panel });
         return { result: "status panel updated", summary: `${entry.phase}: ${entry.text.slice(0, 80)}` };
       } })));
-    if (kind !== "subagent") {
-      tools.push(fn("schedule_status_updates", "Propose periodic status updates for a long task (e.g. every 15 minutes). The user must confirm. 0 turns them off.",
-        { minutes: { type: "integer" } }, ["minutes"],
-        (a) => {
-          const minutes = Math.max(0, Math.min(1440, Number(a.minutes) || 0));
-          return {
-            approval: { kind: "status", title: minutes ? `Status update every ${minutes} min` : "Stop periodic status updates", summary: minutes ? `status update every ${minutes} min` : "no periodic status updates", command: `status-interval ${minutes}` },
-            execute: async () => {
-              s.statusIntervalMin = minutes || undefined;
-              this.d.store.saveNow(s);
-              this.d.emit(s.id, { type: "meta", session: meta(s) });
-              return { result: minutes ? `periodic status updates every ${minutes} min confirmed` : "periodic status updates off", summary: minutes ? `every ${minutes} min` : "off" };
-            },
-          };
-        }));
-    }
-
     // Timers and watchers (notify only).
     const watchers = this.d.watchers;
     if (watchers && kind !== "subagent") {
@@ -1498,7 +1475,6 @@ function toolTitle(name: string, a: Record<string, any>): string {
     case "knowledge_read_page": return `Knowledge page ${a.id ?? ""}`;
     case "spawn_subagent": return `Subagent: ${String(a.task ?? "").split("\n")[0].slice(0, 70)}`;
     case "update_status": return `Status: ${a.phase ?? ""}`;
-    case "schedule_status_updates": return `Status every ${a.minutes ?? "?"} min`;
     case "set_timer": return `Timer ${a.minutes ?? "?"} min`;
     case "watch": return `Watch ${a.kind ?? ""} ${a.target ?? ""}`;
     case "screenshot": return `Screenshot ${a.window ?? "VS Code"}`;

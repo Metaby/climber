@@ -59,7 +59,7 @@ Goal: a real agent loop that can read/edit files over ACP.
   `~/.climber/BELAY.md`); discovery prompt for legacy instruction files.
 - Timers/watchers (files, processes, network) and the per-session status
   panel: notify-only, queued across pause/crash/outage, event-driven updates
-  by default with user-requested periodic intervals for long tasks.
+  by default; periodic updates as status timers (revised: the interval setting was dropped).
 - Exit criteria: scripted ACP client can run a read→edit session against a
   mock model; kill the sidecar mid-task and it resumes from checkpoint.
 
@@ -194,7 +194,7 @@ running the agent, so live tests are scheduled).
 G41–G46 (timers/watchers/status panel): full timers and watchers (files,
 processes, network), agent-created, notify-only, queued across pause/crash/
 outage; per-session status panel in chat tab + device summary, event-driven by
-default with user-requested periodic intervals for long tasks.
+default; periodic updates as status timers (revised: the interval setting was dropped).
 
 The questions themselves, as asked, follow:
 

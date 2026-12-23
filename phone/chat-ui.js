@@ -19,7 +19,7 @@
     { name: "/model", desc: "See the available models and switch to another one." },
     { name: "/belay", desc: "Show the instructions and context files the agent has loaded." },
     { name: "/memory", desc: "View and edit the memory shared by all workspaces." },
-    { name: "/status", arg: "<minutes|off>", desc: "Ask for a status update every N minutes during long tasks." },
+    { name: "/status", desc: "Show this chat's status history and its running status timers." },
     { name: "/timer", arg: "every 5m for 2h <task>", desc: "Repeating status check: each result goes to the status panel, not the chat. Alone: list; /timer stop <id>." },
     { name: "/watchers", desc: "List this chat's timers and watchers." },
     { name: "/hooks", desc: "Show your hooks: your own commands that run at fixed moments." },
@@ -195,12 +195,11 @@
     function setPanel(entries) {
       st.panel = entries || [];
       panel.textContent = "";
-      const every = st.meta && st.meta.statusIntervalMin ? ` · update every ${st.meta.statusIntervalMin} min` : "";
-      if (!st.panel.length && !every) { panel.style.display = "none"; return; }
+      if (!st.panel.length) { panel.style.display = "none"; return; }
       panel.style.display = "";
       const last = st.panel[st.panel.length - 1];
       const top = h("div", "top");
-      top.append(h("span", "ph", last ? last.phase : "status"), h("span", "tx", last ? last.text : "no status yet"), h("span", "at", (last ? new Date(last.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "") + every));
+      top.append(h("span", "ph", last ? last.phase : "status"), h("span", "tx", last ? last.text : "no status yet"), h("span", "at", (last ? new Date(last.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")));
       panel.appendChild(top);
       if (last && typeof last.progress === "number") {
         const bar = h("div", "bar"); const fill = h("div"); fill.style.width = Math.max(1, Math.min(100, last.progress)) + "%"; bar.appendChild(fill);
@@ -854,7 +853,7 @@
       st.sessionId = session.id; st.items.clear(); st.approvals.clear(); st.lastDay = null;
       log.textContent = "";
       st.panel = session.panel || [];
-      setMeta({ id: session.id, title: session.title, approvalMode: session.approvalMode, statusIntervalMin: session.statusIntervalMin });
+      setMeta({ id: session.id, title: session.title, approvalMode: session.approvalMode });
       setStatus(null);
       for (const it of session.items || []) renderItem(it);
       if (!(session.items || []).length) empty();
@@ -1010,12 +1009,15 @@
           return;
         }
         case "/status": {
+          // The status panel's history and this chat's status timers (periodic updates are /timer).
           if (!need()) return;
-          if (!args) { localNotice(st.meta && st.meta.statusIntervalMin ? `Status updates every ${st.meta.statusIntervalMin} min. "/status off" stops them.` : "No periodic status updates. \"/status 15\" asks for one every 15 minutes."); return; }
-          const minutes = /^off$/i.test(args) ? 0 : parseInt(args, 10);
-          if (Number.isNaN(minutes)) { localNotice("Usage: /status 15  or  /status off", "warn"); return; }
-          await host.rpc("session/setStatusInterval", { sessionId: sid, minutes });
-          localNotice(minutes ? `The agent will post a status update every ${minutes} min during long tasks.` : "Periodic status updates off.");
+          if (args.trim()) { localNotice(`Periodic updates are status timers now: /timer every ${/^\d+$/.test(args.trim()) ? args.trim() : "5"}m <what to check>. /status alone shows the status history.`, "warn"); return; }
+          const w = await host.rpc("session/watchers", { sessionId: sid }).catch(() => ({ watchers: [] }));
+          const timers = w.watchers.filter((x) => x.status);
+          const hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          const hist = st.panel.slice().reverse().map((e) => `${hm(e.at)}  ${e.phase}${e.text ? ": " + e.text : ""}`).join("\n");
+          const tm = timers.map((x) => `${x.label || x.note}  every ${(x.everyMs || 60000) / 60000} min until ${hm(x.until)} · ${x.checks || 0} check(s)   (/timer stop ${x.id})`).join("\n");
+          sheet("Status", (tm ? "Running timers\n" + tm + "\n\n" : "No status timers. Start one: /timer every 5m <what to check>\n\n") + (hist ? "History (newest first)\n" + hist : "No status entries yet."), false);
           return;
         }
         case "/think": {

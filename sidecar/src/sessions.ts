@@ -67,6 +67,7 @@ export interface SessionMeta {
   updatedAtMs: number;
   archived: boolean;
   approvalMode: ApprovalMode;
+  /** No longer used (periodic updates are status timers); may still be in old session files. */
   statusIntervalMin?: number;
   /** Host access (per-session opt-in): file tools may leave the workspace, commands get the full environment. */
   hostAccess?: boolean;
@@ -258,8 +259,8 @@ export class SessionStore {
 }
 
 export function meta(s: Session): SessionMeta {
-  const { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, hostAccess, model, thinking } = s;
-  return { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, ...(hostAccess ? { hostAccess } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}) };
+  const { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, hostAccess, model, thinking } = s;
+  return { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, ...(hostAccess ? { hostAccess } : {}), ...(model ? { model } : {}), ...(thinking ? { thinking } : {}) };
 }
 
 /** JSON for disk/relay. Screenshots sent to the model are ephemeral (spec): image parts are dropped. */

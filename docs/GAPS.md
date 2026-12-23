@@ -16,7 +16,7 @@ Undo), shell (Git Bash or PowerShell, timeout, cancel), remember, skills, MCP to
 the chat and to vision models), subagents (parallel up to the per-model limit;
 per model "wait" for reports, the default, or "continue" with reports arriving later), timers and
 watchers (time, file, process, URL; notify only; persisted; queued while busy or paused), status
-panel (`update_status`; periodic updates on request), screenshots (vision models; project windows
+panel (`update_status`; periodic updates as status timers, `/timer`, with a Status overview in VS Code and on the device), screenshots (vision models; project windows
 free: this workspace's VS Code window, programs from inside the workspace, localhost browser
 tabs; others approved for that exact window outside auto mode; ephemeral unless `store`; asking for a window named like a workspace image attaches the file).
 

@@ -126,7 +126,7 @@
 - **Status timers** (agent tool `status_timer`, or the user's `/timer every 5m for 2h <task>`): every N minutes (at least 1; default for 2 hours, at most 24) a short check runs the task in a throwaway child session that sees the chat so far but adds nothing to it. Its one-line result goes to the session's status panel and the timer's single row in the chat (Stop button, history). A tick while the chat works is skipped, not queued. An approval given to a check is remembered for later checks of the same timer (never for Climber's own settings). A check answering "DONE: …" ends the timer.
 - **Status overview** of all chats: in VS Code a "Status" view under "Sessions" in the Climber sidebar (latest entries, running timers with Stop); on the device a "Status" section at the top of the chat list. Status updates do not send push notifications; a check that needs an approval does, like any approval.
 - Timers/watchers **survive pause, crash, and workstation outages**; events queue and are delivered on resume.
-- Each session has a **status panel** (VS Code chat tab + device summary) separate from the chat transcript, persisted per session. The agent writes progress, phase, and heartbeat there — throttled, and only when it makes sense (meaningful progress/phase change) or when the user requests it, not on a regular schedule by default. For long orchestrated tasks, the user may request a periodic interval (e.g. a clean status update every 15 minutes); the agent may propose one and the user confirms.
+- Each session has a **status panel** (VS Code chat tab + device summary) separate from the chat transcript, persisted per session. The agent writes progress, phase, and heartbeat there — throttled, and only when it makes sense (meaningful progress/phase change) or when the user requests it, not on a regular schedule by default. Periodic updates are **status timers** (below); `/status` shows the panel's history and the chat's timers.
 
 ## Planning decisions (G1–G40)
 
@@ -167,7 +167,7 @@
 - Crash and workstation-outage recovery: journal + checkpoint, auto-resume, partial side effects detected.
 - `BELAY.md`/`.climber/` context loads with workspace-over-user precedence; existing instruction files trigger a migration prompt. Skills load on demand from `.climber/skills/`; MCP tools come from the gateway (web search, knowledge database).
 - Auto-compaction respects gateway per-model thresholds; context usage is visible per session on both clients. Subagents respect gateway parallel limits and workstation pause configuration.
-- Timers/watchers notify only, queue across pause/crash/outage, and wake the session as a new turn; the status panel shows agent progress (event-driven, or at a user-requested periodic interval) separately from the transcript.
+- Timers/watchers notify only, queue across pause/crash/outage, and wake the session as a new turn; the status panel shows agent progress (event-driven, or from status timers) separately from the transcript.
 - Reads of sessions in the same project are unrestricted; reads of other projects' sessions are approval-gated; `/id` shows the session's unique ID.
 - Negative cases: revoked device is denied immediately; expired/stale approvals are rejected; concurrent approve/deny resolves to first decision; sandbox escape attempts (symlink, absolute path) are blocked; stale sidecar restarts after pausing, with manual prompt after two failures.
 
@@ -213,3 +213,7 @@
   pulses slowly while the chat has a running timer and flashes on a new result. The agent's
   `update_status` and `status_timer` calls are not shown as chat rows (the panel and the timer's
   row show them).
+- The periodic status interval (`/status <minutes>`, the agent's `schedule_status_updates`) is gone:
+  it only nudged the model between steps of a running task and did nothing while the chat was idle,
+  and its tool competed with `status_timer`. Periodic updates are status timers; `/status` shows the
+  status history and the chat's timers.

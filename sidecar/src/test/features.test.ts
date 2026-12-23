@@ -184,13 +184,17 @@ test("the system prompt stays the same during a turn (status panel, memory), so 
   assert.match(t.sidecar.store.get(id)!.summary ?? "", /phase-two — halfway/, "the panel survives compaction");
 });
 
-test("periodic status updates need the user's confirmation", async () => {
-  const llm = new FnLlm((_m, n) => (n === 0 ? { calls: [{ name: "schedule_status_updates", args: { minutes: 15 } }] } : { content: "ok" }));
+test("periodic updates are status timers only: the old interval tool and RPC are gone", async () => {
+  let names: string[] = [];
+  const llm: Llm = {
+    info: { baseUrl: "fake", id: "fake", contextSize: 100_000, vision: false },
+    async stream(_m: ChatMessage[], tools: any[]) { names = tools.map((x) => x.function.name); return { content: "ok", reasoning: "", finishReason: "stop", promptTokens: 1, completionTokens: 1, tokPerSec: 1, toolCalls: [] }; },
+  } as any;
   const t = setup(llm);
   const id = await t.newSession();
   await t.prompt(id, "keep me posted");
-  assert.ok(t.events.some((e) => e.type === "approval" && e.approval.kind === "status"));
-  assert.equal(t.sidecar.store.get(id)!.statusIntervalMin, 15);
+  assert.ok(names.includes("status_timer") && !names.includes("schedule_status_updates"));
+  await assert.rejects(t.sidecar.handle(t.client, { method: "session/setStatusInterval", params: { sessionId: id, minutes: 5 } }), /\/timer/);
 });
 
 test("gateway MCP tools: listed for the model and called through the relay", async () => {

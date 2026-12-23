@@ -74,7 +74,6 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `status/overview` | `workspaceRoots?` | chats with status entries or status timers: `entries`, `timers`, `waiting` |
 | `session/thinking` | `sessionId` | `{level, levels, default, chosen}` for the current model |
 | `session/setThinking` | `sessionId, level` | a level the model offers, or `null`/`"default"` |
-| `session/setStatusInterval` | `sessionId, minutes` | 0 = off |
 | `session/rename` | `sessionId, title` | |
 | `session/archive` / `session/restore` | `sessionId` | restore: editor only |
 | `session/clear` | `sessionId` | archives it, returns the fresh session in the same folder |
