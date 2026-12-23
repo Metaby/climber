@@ -1,7 +1,7 @@
 import { createServer, type Server, type Socket } from "node:net";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { encodeMessage, NdjsonDecoder } from "./ndjson.js";
 import { Agent, type SessionEvent, type SideModel } from "./agent.js";
 import { Approvals } from "./approvals.js";
@@ -15,6 +15,7 @@ import { loadContext } from "./context.js";
 import { loadSkills } from "./skills.js";
 import { Watchers } from "./watchers.js";
 import { Snapshots } from "./snapshots.js";
+import { hookLabel, HOOK_EVENTS, normalizeHooks } from "./hooks.js";
 import { MIN_PROTOCOL, PROTOCOL } from "./protocol.js";
 
 export interface RpcRequest { id?: number | string; method: string; params?: Record<string, any>; }
@@ -50,6 +51,10 @@ export interface SidecarOptions {
   /** Back-compat: create a relay link from this LAN URL. */
   relayUrl?: string;
   compactionPct?: number;
+  /** Local copy of the memory (default ~/.climber/memory.md; tests must not touch the user's). */
+  memoryFile?: string;
+  /** "hooks" from the personal config. */
+  hooks?: unknown;
   maxParallelSubagents?: number;
   retryBaseMs?: number;
   /** Called when the last VS Code window has gone (spec: sidecar exits after pausing). */
@@ -119,14 +124,14 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
     };
   }
 
-  const localMemory = join(homedir(), ".climber", "memory.md");
+  const localMemory = opts.memoryFile ?? join(homedir(), ".climber", "memory.md");
   const memory = {
     async get(): Promise<string> {
       if (relay) { try { return String((await relay.getMemory())?.content ?? ""); } catch { /* relay down: local copy */ } }
       return existsSync(localMemory) ? readFileSync(localMemory, "utf8") : "";
     },
     async set(content: string): Promise<void> {
-      mkdirSync(join(homedir(), ".climber"), { recursive: true });
+      mkdirSync(dirname(localMemory), { recursive: true });
       writeFileSync(localMemory, content);
       if (relay) { try { await relay.setMemory(content); } catch { /* local copy kept */ } }
     },
@@ -183,9 +188,12 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   const watchers = new Watchers(opts.dataDir, (w, detail) => agent.wake(w.sessionId, `${detail}\nYour note: ${w.note}`));
   if (opts.watcherIntervalMs !== null) watchers.start(opts.watcherIntervalMs ?? 3000);
 
+  const { hooks, problems: hookProblems } = normalizeHooks(opts.hooks);
+  for (const x of hookProblems) opts.log?.(`config: ${x}`);
+
   const snapshots = new Snapshots(join(opts.dataDir, "snapshots"));
   const agent = new Agent({
-    store, approvals, journal, emit, memory, getLlm, relay, watchers, snapshots,
+    store, approvals, journal, emit, memory, getLlm, relay, watchers, snapshots, hooks,
     isWorkspaceOpen: isOpen,
     sideModel: opts.sideModel, compactionPct: opts.compactionPct,
     maxParallelSubagents: opts.maxParallelSubagents, retryBaseMs: opts.retryBaseMs,
@@ -434,6 +442,23 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         requireOpenForRemote(client, s.workspaceRoot);
         return agent.undo(s.id, String(p.itemId ?? ""));
       }
+      case "session/rewindInfo": {
+        const s = requireSession(p.sessionId);
+        return agent.rewindInfo(s.id, String(p.itemId ?? ""));
+      }
+      case "session/rewind": {
+        const s = requireSession(p.sessionId);
+        requireOpenForRemote(client, s.workspaceRoot);
+        if (s.archived) throw new Error("this session is archived; restore it first");
+        return agent.rewind(s.id, String(p.itemId ?? ""), p.files === true);
+      }
+      case "hooks/list": return {
+        hooks: HOOK_EVENTS.flatMap((event) => hooks[event].filter((h) => !h.broken).map((h) => ({
+          event, run: hookLabel(h), ...(h.match ? { match: h.match.source } : {}), ...(h.files ? { files: h.files } : {}),
+          ...(h.workspace ? { workspace: h.workspace } : {}), ...(h.retry ? { retry: h.retry } : {}),
+        }))),
+        problems: hookProblems,
+      };
       case "session/compact": return { compacted: await agent.compactNow(String(p.sessionId)) };
       case "session/context": {
         const s = requireSession(p.sessionId);

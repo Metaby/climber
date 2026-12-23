@@ -92,6 +92,20 @@ export function sandboxEnv(workspaceRoot: string, base: NodeJS.ProcessEnv = proc
   return env;
 }
 
+export function globToRegex(glob: string): RegExp {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i];
+    if (c === "*") {
+      if (glob[i + 1] === "*") { re += ".*"; i++; if (glob[i + 1] === "/") i++; }
+      else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else if (c === "{") { const end = glob.indexOf("}", i); re += `(${glob.slice(i + 1, end).split(",").map((x) => x.replace(/[.+^$()|[\]\\]/g, "\\$&")).join("|")})`; i = end; }
+    else re += c.replace(/[.+^$()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`, "i");
+}
+
 export interface ShellResult { output: string; code: number | null; timedOut: boolean; aborted: boolean; }
 
 const GIT_BASH_CANDIDATES = [
@@ -120,7 +134,7 @@ export function shellInfo(): { kind: "bash" | "powershell" | "sh"; file: string 
 /** Which shell commands run in (told to the model in the system prompt). */
 export function shellKind(): "bash" | "powershell" | "sh" { return shellInfo().kind; }
 
-function killTree(pid: number | undefined): void {
+export function killTree(pid: number | undefined): void {
   if (!pid) return;
   if (process.platform === "win32") execFile("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, () => {});
   else try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ }

@@ -40,7 +40,7 @@ function setup(steps: Step[], opts: { approve?: boolean | "none" } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "climber-data-"));
   const ws = mkdtempSync(join(tmpdir(), "climber-ws-"));
   const llm = new FakeLlm(steps);
-  const sidecar = createSidecar({ dataDir, version: "0.2.0", build: "test", getLlm: async () => llm, watcherIntervalMs: null, retryBaseMs: 5 });
+  const sidecar = createSidecar({ dataDir, memoryFile: join(dataDir, "memory.md"), version: "0.2.0", build: "test", getLlm: async () => llm, watcherIntervalMs: null, retryBaseMs: 5 });
   const events: SessionEvent[] = [];
   let client: Client;
   client = sidecar.addClient("test", (_sid, ev) => {

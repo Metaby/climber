@@ -2,10 +2,10 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+export const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const newId = () => `snap-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
-interface Snapshot { path: string; before: string | null; afterHash: string; at: number; }
+export interface Snapshot { path: string; before: string | null; afterHash: string; at: number; }
 
 /**
  * File snapshots before each approved write (spec: file edits snapshot-restorable).
@@ -27,6 +27,18 @@ export class Snapshots {
     writeFileSync(join(d, `${id}.json`), JSON.stringify(snap));
     return id;
   }
+
+  get(sessionId: string, id: string): Snapshot | null {
+    try { return JSON.parse(readFileSync(this.file(sessionId, id), "utf8")) as Snapshot; } catch { return null; }
+  }
+
+  /** The file was changed right after the write as part of it (a formatter hook): Undo expects that content. */
+  updateAfter(sessionId: string, id: string, after: string): void {
+    const snap = this.get(sessionId, id);
+    if (snap) writeFileSync(this.file(sessionId, id), JSON.stringify({ ...snap, afterHash: hash(after) }));
+  }
+
+  remove(sessionId: string, id: string): void { rmSync(this.file(sessionId, id), { force: true }); }
 
   has(sessionId: string, id: string): boolean { return existsSync(this.file(sessionId, id)); }
 

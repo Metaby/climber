@@ -65,6 +65,7 @@ export async function main(): Promise<void> {
     relay,
     maxParallelSubagents: cfg.maxParallelSubagents,
     compactionPct: cfg.compactionThreshold,
+    hooks: cfg.hooks,
     onIdle: exit,
     log,
     relayProblem: () => relayProblem,

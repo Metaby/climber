@@ -28,4 +28,30 @@
   // Changes are then made with no editor open: you review and approve them on the device.
   "runWithoutVsCode": false
   // "workspaces": ["C:/Users/me/Projects/app"]
+
+  // Hooks: your own commands at fixed moments. None run unless you add them; /hooks lists them.
+  // They only count in this file, never in a project, and can make things stricter but never approve
+  // anything. "command" is a program with its arguments (no shell); placeholders: {file} {path}
+  // {workspace} {title} {summary} {command} {session}. Every hook can have "workspace" (only in that
+  // folder) and "timeoutSeconds". Uncomment what you need (and add a comma after the line above).
+  // "hooks": {
+  //   // Before a shell command: "block" refuses it; a "command" refuses it when it exits with an error.
+  //   "beforeCommand": [
+  //     { "match": "\\bdeploy\\b", "block": "Deploys are done by hand" }
+  //   ],
+  //   // After a file is written: the agent sees the output of a failing command and can fix it.
+  //   "afterEdit": [
+  //     { "files": "*.ts", "command": ["npx", "prettier", "--write", "{file}"] },
+  //     { "files": "*.ts", "command": ["npx", "tsc", "--noEmit"] }
+  //   ],
+  //   // When the agent is done, if files were changed ("always": true: after every turn).
+  //   // "retry": on failure the agent gets the output and goes on, at most that many times.
+  //   "turnEnd": [
+  //     { "workspace": "C:/Users/me/Projects/app", "command": ["npm", "test"], "retry": 2 }
+  //   ],
+  //   // An approval or a question waits for you.
+  //   "needsYou": [
+  //     { "url": "https://notify.example.com/climber", "body": { "text": "{title}: {summary}" } }
+  //   ]
+  // }
 }

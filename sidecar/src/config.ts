@@ -24,6 +24,8 @@ export interface ClimberConfig {
    * and the device can start chats in every workspace VS Code has opened before (plus "workspaces").
    */
   runWithoutVsCode?: boolean;
+  /** The user's commands at fixed moments (hooks.ts); none by default. */
+  hooks?: unknown;
   /** Extra workspace folders for the device when running without VS Code. */
   workspaces?: string[];
 }

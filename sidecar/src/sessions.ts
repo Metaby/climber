@@ -7,7 +7,8 @@ import type { DiffLine } from "./diff.js";
 export type ApprovalMode = "manual" | "auto";
 
 export type TranscriptItem =
-  | { id: string; kind: "user"; text: string; at: number }
+  /** `rewind`: the chat can go back to before this message. */
+  | { id: string; kind: "user"; text: string; at: number; rewind?: boolean }
   | { id: string; kind: "assistant"; text: string; at: number }
   | { id: string; kind: "thinking"; text: string; at: number }
   | { id: string; kind: "notice"; text: string; at: number; level?: "info" | "warn" | "error" }
@@ -26,6 +27,7 @@ export type TranscriptItem =
       /** Snapshot id of an applied write (Undo), and whether it was undone. */
       undo?: string;
       undone?: boolean;
+      undoneAt?: number;
       /** spawn_subagent rows: the subagent's applied edits, each undoable from here. */
       subEdits?: { sessionId: string; itemId: string; summary: string; undone?: boolean }[];
     };
@@ -49,7 +51,23 @@ export interface SessionMeta {
   model?: string;
 }
 
+/** The conversation as it was before a user message (rewind). */
+export interface Checkpoint {
+  /** Compactions replace the messages; this counts them. Older epochs are kept in files. */
+  epoch: number;
+  /** Number of messages before this one. */
+  index: number;
+  tokens: number;
+  /** Notes that went to the model with this message. */
+  notes?: string[];
+  /** The ask_user question this message answered. */
+  question?: string;
+}
+
 export interface Session extends SessionMeta {
+  /** By transcript id of the user message. */
+  checkpoints?: Record<string, Checkpoint>;
+  epoch?: number;
   /** Set while a turn runs; still set after a crash or pause, so the turn resumes on reopen. */
   running?: { startedAt: number; prompt: string; paused?: string };
   /** Status panel (separate from the transcript). */
@@ -180,7 +198,33 @@ export class SessionStore {
     if (t) { clearTimeout(t); this.saveTimers.delete(id); }
     const had = this.sessions.delete(id);
     rmSync(join(this.dir, `${id}.json`), { force: true });
+    rmSync(this.epochDir(id), { recursive: true, force: true });
     return had;
+  }
+
+  // ---- messages from before a compaction (rewind)
+  private epochDir(id: string): string { return join(this.dir, "..", "checkpoints", id.replace(/[^\w-]/g, "_")); }
+
+  /** Keep the messages a compaction is about to replace, and count it. */
+  closeEpoch(s: Session): void {
+    const n = s.epoch ?? 0;
+    try {
+      mkdirSync(this.epochDir(s.id), { recursive: true });
+      writeFileSync(join(this.epochDir(s.id), `${n}.json`), JSON.stringify({ summary: s.summary, messages: s.messages }, dropImages));
+    } catch { /* rewinding past this compaction will not be possible */ }
+    s.epoch = n + 1;
+  }
+
+  readEpoch(id: string, n: number): { summary: string | null; messages: ChatMessage[] } | null {
+    try {
+      const e = JSON.parse(readFileSync(join(this.epochDir(id), `${n}.json`), "utf8"));
+      repairToolPairs(e.messages);
+      return e;
+    } catch { return null; }
+  }
+
+  dropEpochs(id: string, from: number, to: number): void {
+    for (let n = from; n < to; n++) rmSync(join(this.epochDir(id), `${n}.json`), { force: true });
   }
 
   exists(id: string): boolean { return existsSync(join(this.dir, `${id}.json`)); }
@@ -192,11 +236,10 @@ export function meta(s: Session): SessionMeta {
 }
 
 /** JSON for disk/relay. Screenshots sent to the model are ephemeral (spec): image parts are dropped. */
-export function serialize(s: Session): string {
-  return JSON.stringify(s, (key, value) => {
-    if (key === "image_url" && value && typeof value.url === "string" && value.url.startsWith("data:")) return { url: "about:blank#ephemeral-screenshot" };
-    return value;
-  });
+export function serialize(s: Session): string { return JSON.stringify(s, dropImages); }
+
+function dropImages(key: string, value: any): unknown {
+  return key === "image_url" && value && typeof value.url === "string" && value.url.startsWith("data:") ? { url: "about:blank#ephemeral-screenshot" } : value;
 }
 
 /** After a crash mid-turn, an assistant tool call may lack its result: add one so the history stays valid. */

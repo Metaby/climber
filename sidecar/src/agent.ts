@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import { contentText, type ChatMessage, type ContentPart, type Llm, type StreamResult } from "./llm.js";
 import type { Journal } from "./journal.js";
@@ -7,11 +7,12 @@ import { meta, transcriptText, type Session, type SessionMeta, type SessionStore
 import { prepareCall, toolSpecs, Workspace, type ApprovalInfo, type ExtraTool, type PreparedCall, type ToolHost, type ToolOutput } from "./tools.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { loadSkills } from "./skills.js";
-import { assessCommand, shellKind } from "./shell.js";
+import { assessCommand, sandboxEnv, shellKind } from "./shell.js";
 import type { Watchers, WatchKind } from "./watchers.js";
 import { captureWindow, classifyWindow, classifyWindowFull, listWindows } from "./screenshot.js";
 import type { RelayClient } from "./relayClient.js";
-import type { Snapshots } from "./snapshots.js";
+import { hash, type Snapshot, type Snapshots } from "./snapshots.js";
+import { clipOutput, hookLabel, hooksFor, matchesFile, runHook, type Hook, type HookEvent, type HookResult, type HookSet } from "./hooks.js";
 
 export interface SessionStatus {
   busy: boolean;
@@ -30,6 +31,8 @@ export type SessionEvent =
   | { type: "approval-done"; id: string; decision: Decision; by: string }
   | { type: "meta"; session: SessionMeta }
   | { type: "panel"; entries: StatusEntry[] }
+  /** The transcript was shortened (rewind): load the session again. */
+  | { type: "reset" }
   | { type: "turn-end"; text: string; ok: boolean };
 
 export interface AgentDeps {
@@ -51,9 +54,14 @@ export interface AgentDeps {
   /** File snapshots before approved writes (Undo). */
   snapshots?: Snapshots;
   maxParallelSubagents?: number;
+  /** The user's hooks (config "hooks"). */
+  hooks?: HookSet;
   /** First retry delay when the workstation is unreachable (doubles, capped at 30 s). */
   retryBaseMs?: number;
 }
+
+/** What a rewind does to one file: put it back, delete it (it was created since), or leave it. */
+export interface RewindFile { path: string; action: "restore" | "delete" | "keep"; reason?: string }
 
 export interface SideModel { endpoint: string; id: string; timeoutMs: number; headers?: Record<string, string>; }
 
@@ -89,7 +97,7 @@ export function isTransient(err: unknown): boolean {
   return /fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR|socket|terminated|other side closed|model 50[234]|network/i.test(m);
 }
 
-interface Run { abort: AbortController; status: SessionStatus; /** Messages the user sent while the turn runs (steering). */ steer?: string[] }
+interface Run { abort: AbortController; status: SessionStatus; /** Messages the user sent while the turn runs (steering). */ steer?: string[]; /** Applied edits, also of subagents (turnEnd hooks). */ edits?: number }
 type TurnKind = "user" | "wake" | "resume" | "subagent" | "steer";
 type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
 interface ToolRun { result: string; stop?: boolean; attach?: string }
@@ -174,6 +182,7 @@ export class Agent {
     const r = this.d.snapshots.restore(s.id, item.undo);
     const rel = this.ws(s).rel(r.path);
     item.undone = true;
+    item.undoneAt = Date.now();
     item.summary = `${item.summary} · undone`;
     this.d.store.saveNow(s);
     // A subagent's edit: the main agent (and its row) learn about it, the finished subagent does not.
@@ -192,6 +201,192 @@ export class Agent {
     this.d.store.saveNow(target);
     this.audit("undo", `${s.id}: ${rel}`);
     return { path: rel };
+  }
+
+  // ---------------------------------------------------------------- rewind
+
+  private rewindPoint(s: Session, itemId: string) {
+    if (this.runs.has(s.id) || [...this.childItem.values()].some((l) => l.parentId === s.id)) throw new Error("the agent is working; wait for it to finish (or press Stop) before rewinding");
+    const index = s.items.findIndex((i) => i.id === itemId);
+    const item = s.items[index];
+    const cp = s.checkpoints?.[itemId];
+    if (!item || item.kind !== "user" || !cp) throw new Error("the chat cannot go back to this message");
+    const current = cp.epoch === (s.epoch ?? 0);
+    const base = current ? { summary: s.summary, messages: s.messages } : this.d.store.readEpoch(s.id, cp.epoch);
+    if (!base) throw new Error("the chat was compacted after this message, and its earlier part is not on this computer any more");
+    return { index, item, cp, base };
+  }
+
+  /** Files Climber changed since that message, with what a rewind can do about each, and the commands run since. */
+  private rewindEdits(s: Session, index: number, since: number) {
+    type Edit = { sessionId: string; item: ToolItem; snap: Snapshot | null };
+    const rows: { sessionId: string; item: ToolItem }[] = s.items.slice(index).flatMap((i) => (i.kind === "tool" ? [{ sessionId: s.id, item: i }] : []));
+    for (const child of this.d.store.all()) {
+      if (child.parentId === s.id) for (const i of child.items) if (i.kind === "tool" && i.at >= since) rows.push({ sessionId: child.id, item: i });
+    }
+    const ws = this.ws(s);
+    const key = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p);
+    const byFile = new Map<string, { path: string; edits: Edit[] }>();
+    for (const { sessionId, item } of rows) {
+      if (!item.undo || item.undone) continue;
+      const snap = this.d.snapshots?.get(sessionId, item.undo) ?? null;
+      const path = snap ? ws.rel(snap.path) : item.path ?? "?";
+      const f = byFile.get(key(path)) ?? { path, edits: [] };
+      f.edits.push({ sessionId, item, snap });
+      byFile.set(key(path), f);
+    }
+    const files = [...byFile.values()].map(({ path, edits }) => {
+      const keep = (reason: string) => ({ path, edits, full: "", before: null as string | null, action: "keep" as const, reason });
+      if (edits.some((e) => !e.snap)) return keep("its earlier version is no longer stored (kept for 7 days)");
+      const snaps = edits.map((e) => e.snap!).sort((a, b) => a.at - b.at);
+      const first = snaps[0], full = first.path;
+      let now: string | null;
+      try { now = existsSync(full) ? readFileSync(full, "utf8") : null; } catch { return keep("it cannot be read"); }
+      const action = first.before === null ? "delete" as const : "restore" as const;
+      if (now === first.before) return { path, edits, full, before: first.before, action, reason: undefined };
+      // Every step must follow from the one before; otherwise someone else's change would be lost.
+      const linked = snaps.every((x, i) => i === 0 || (x.before !== null && hash(x.before) === snaps[i - 1].afterHash));
+      if (!linked || now === null || hash(now) !== snaps[snaps.length - 1].afterHash) return keep("it was also changed outside Climber's edits");
+      return { path, edits, full, before: first.before, action, reason: undefined };
+    });
+    const commands = rows.filter(({ item }) => item.name === "run_shell" && item.approvedBy && (item.status === "ok" || item.status === "error")).map(({ item }) => String(item.command ?? "").split("\n")[0].slice(0, 160));
+    return { files, commands };
+  }
+
+  /** What going back to before this message would do (shown before the user confirms). */
+  rewindInfo(sessionId: string, itemId: string): { text: string; files: RewindFile[]; commands: string[] } {
+    const s = this.d.store.get(sessionId);
+    if (!s) throw new Error("unknown session");
+    const { index, item } = this.rewindPoint(s, itemId);
+    const { files, commands } = this.rewindEdits(s, index, item.at);
+    return { text: item.text, files: files.map(({ path, action, reason }) => ({ path, action, ...(reason ? { reason } : {}) })), commands };
+  }
+
+  /**
+   * Take the chat back to before a user message and, with `withFiles`, the files Climber edited
+   * since. Files that someone else changed too stay as they are; effects of commands stay.
+   */
+  rewind(sessionId: string, itemId: string, withFiles: boolean): { text: string; restored: string[]; kept: RewindFile[] } {
+    const s = this.d.store.get(sessionId);
+    if (!s) throw new Error("unknown session");
+    const { index, item, cp, base } = this.rewindPoint(s, itemId);
+    const { files, commands } = this.rewindEdits(s, index, item.at);
+    const restored: string[] = [], kept: RewindFile[] = [];
+    for (const f of files) {
+      if (!withFiles) { kept.push({ path: f.path, action: "keep", reason: "only the chat was rewound" }); continue; }
+      if (f.action === "keep") { kept.push({ path: f.path, action: "keep", reason: f.reason }); continue; }
+      try { if (f.before === null) rmSync(f.full, { force: true }); else writeFileSync(f.full, f.before); }
+      catch (e) { kept.push({ path: f.path, action: "keep", reason: (e as Error).message }); continue; }
+      restored.push(f.path);
+      for (const e of f.edits) { e.item.undone = true; this.d.snapshots?.remove(e.sessionId, e.item.undo!); }
+    }
+
+    // Edits from before this point that the user undid later: the model does not know that any more.
+    const undone = s.items.slice(0, index).flatMap((i) => (i.kind === "tool" && i.undone && (i.undoneAt ?? 0) >= item.at ? [i.path ?? i.title] : []));
+    for (const i of s.items.slice(index)) delete s.checkpoints![i.id];
+    s.items = s.items.slice(0, index);
+    s.messages = base.messages.slice(0, cp.index);
+    s.summary = base.summary;
+    this.d.store.dropEpochs(s.id, cp.epoch, s.epoch ?? 0);
+    s.epoch = cp.epoch;
+    s.contextTokens = cp.tokens;
+    s.running = undefined;
+    s.wakes = undefined;
+    if (s.panel) s.panel = s.panel.filter((e) => e.at < item.at);
+    for (const w of this.d.watchers?.list(s.id) ?? []) if (w.createdAt >= item.at) this.d.watchers!.cancel(w.id, s.id);
+    const q = cp.question ? s.items.find((i) => i.id === cp.question) : undefined;
+    s.pendingQuestion = q?.id;
+    if (q?.kind === "question") delete q.answer;
+    // What the agent read since is gone from the chat: it reads files again before changing them.
+    for (const k of Object.keys(s.readHashes ?? {})) delete s.readHashes![k];
+    const facts = [
+      restored.length ? `files put back: ${restored.join(", ")}` : "",
+      kept.length ? `files that still contain later changes of yours: ${kept.map((k) => k.path).join(", ")}` : "",
+      undone.length ? `your changes the user undid: ${undone.join(", ")}` : "",
+      commands.length ? `commands you ran after this point, whose effects remain: ${commands.slice(-10).join(" ; ")}` : "",
+    ].filter(Boolean);
+    const notes = [...(cp.notes ?? []), ...(facts.length ? [`[Climber: the user took this chat back to this point. ${facts.join(". ")}. Read files again before editing them.]`] : [])];
+    s.pendingNotes = notes.length ? notes : undefined;
+
+    const short = item.text.replace(/\s+/g, " ").slice(0, 60);
+    s.items.push({ id: newId("n"), kind: "notice", at: Date.now(), level: "info", text: `Rewound to before "${short}${item.text.length > 60 ? "…" : ""}".`
+      + (restored.length ? ` Files put back: ${restored.join(", ")}.` : "")
+      + (kept.length ? ` Left as they are: ${kept.map((k) => `${k.path} (${k.reason})`).join(", ")}.` : "")
+      + (commands.length ? ` Effects of ${commands.length} command(s) remain.` : "") });
+    this.d.store.saveNow(s);
+    this.audit("rewind", `${s.id}: ${withFiles ? "chat and files" : "chat only"}; restored ${restored.length}, kept ${kept.length}`);
+    this.emit(s.id, { type: "reset" });
+    this.emit(s.id, { type: "meta", session: meta(s) });
+    this.emit(s.id, { type: "status", status: this.status(s.id) });
+    return { text: item.text, restored, kept };
+  }
+
+  // ---------------------------------------------------------------- hooks
+
+  private hookVars(s: Session, more: Record<string, string> = {}): Record<string, string> {
+    const top = (s.parentId && this.d.store.get(s.parentId)) || s;
+    return { workspace: s.workspaceRoot, title: top.title, session: top.id, ...more };
+  }
+
+  private execHook(s: Session, h: Hook, vars: Record<string, string>, signal?: AbortSignal): Promise<HookResult> {
+    return runHook(h, vars, { cwd: s.workspaceRoot, env: s.hostAccess ? { ...process.env } : sandboxEnv(s.workspaceRoot), signal });
+  }
+
+  /** Run a hook with its own row in the chat. */
+  private async showHook(s: Session, run: Run, event: HookEvent, h: Hook, vars: Record<string, string>, signal: AbortSignal): Promise<HookResult> {
+    const item: ToolItem = { id: newId("hook"), kind: "tool", at: Date.now(), name: "hook", title: `Hook ${event}: ${hookLabel(h)}`.slice(0, 200), status: "running", summary: "" };
+    this.addItem(s, item);
+    this.setStatus(s, run, { phase: "tool", line: item.title });
+    const r = await this.execHook(s, h, vars, signal);
+    item.status = r.ok ? "ok" : "error";
+    item.summary = r.summary;
+    if (r.output.trim()) item.detail = r.output;
+    this.updateItem(s, item);
+    this.audit("hook", `${s.id}: ${event} ${hookLabel(h)} → ${r.summary}`);
+    return r;
+  }
+
+  /** Before a shell command: a hook may refuse it, or (when it fails itself) make the user decide. */
+  private async beforeCommand(s: Session, run: Run, command: string, info: ApprovalInfo, signal: AbortSignal): Promise<string | null> {
+    for (const h of hooksFor(this.d.hooks, "beforeCommand", s.workspaceRoot)) {
+      if (h.broken) { info.forceManual = [...(info.forceManual ?? []), `a beforeCommand hook in your config is not valid: ${h.broken}`]; continue; }
+      if (h.match && !h.match.test(command)) continue;
+      if (h.block !== undefined) { this.audit("hook", `${s.id}: beforeCommand blocked ${command}`); return h.block || "not allowed"; }
+      const r = await this.showHook(s, run, "beforeCommand", h, this.hookVars(s, { command }), signal);
+      if (r.failed) info.forceManual = [...(info.forceManual ?? []), `the hook "${hookLabel(h)}" did not finish: ${r.summary}`];
+      else if (!r.ok) return clipOutput(r.output, 2000);
+    }
+    return null;
+  }
+
+  /** After an applied edit: formatters, checkers. Returns text for the model. */
+  private async afterEdit(s: Session, run: Run, item: ToolItem, path: string, signal: AbortSignal): Promise<string> {
+    const ws = this.ws(s);
+    const full = ws.resolve(path), rel = ws.rel(full);
+    const hooks = hooksFor(this.d.hooks, "afterEdit", s.workspaceRoot).filter((h) => matchesFile(h, rel));
+    if (!hooks.length) return "";
+    const read = () => { try { return readFileSync(full, "utf8"); } catch { return null; } };
+    const written = read();
+    let text = "";
+    for (const h of hooks) {
+      if (signal.aborted) break;
+      const r = await this.showHook(s, run, "afterEdit", h, this.hookVars(s, { file: full, path: rel }), signal);
+      if (!r.ok) text += `\n\n[The user's check "${hookLabel(h)}" after this edit reports a problem (${r.summary}):]\n${clipOutput(r.output)}`;
+    }
+    const now = read();
+    if (now !== null && now !== written) {
+      ws.noteContent(full, now);
+      if (item.undo) this.d.snapshots?.updateAfter(s.id, item.undo, now);
+      text += `\n\n[A hook of the user (such as a formatter) changed ${rel} after your edit: read it again before you edit it.]`;
+    }
+    return text;
+  }
+
+  /** Tell the user's own channel that an approval or a question waits (fire and forget). */
+  private needsYou(s: Session, summary: string): void {
+    for (const h of hooksFor(this.d.hooks, "needsYou", s.workspaceRoot)) {
+      void this.execHook(s, h, this.hookVars(s, { summary })).then((r) => { if (!r.ok) this.audit("hook", `${s.id}: needsYou ${hookLabel(h)} → ${r.summary}`); }).catch(() => {});
+    }
   }
 
   cancel(sessionId: string): boolean {
@@ -354,12 +549,19 @@ export class Agent {
     if (kind !== "subagent") { s.running = { startedAt: Date.now(), prompt: prompt.slice(0, 500) }; this.d.store.saveNow(s); }
     const shown = kind === "wake" ? `⏰ ${prompt}` : kind === "resume" ? `↻ ${prompt}` : prompt;
     // A user message answers a pending ask_user question (buttons or free text).
+    let question: string | undefined;
     if ((kind === "user" || kind === "steer") && s.pendingQuestion) {
+      question = s.pendingQuestion;
       const q = s.items.find((i) => i.id === s.pendingQuestion);
       s.pendingQuestion = undefined;
       if (q && q.kind === "question") { q.answer = prompt.slice(0, 500); this.updateItem(s, q); }
     }
-    if (kind !== "steer") this.addItem(s, { id: newId("u"), kind: "user", text: shown, at: Date.now() }); // steering: shown when sent
+    if (kind === "user") {
+      // Rewind: the conversation as it is before this message.
+      const id = newId("u");
+      (s.checkpoints ??= {})[id] = { epoch: s.epoch ?? 0, index: s.messages.length, tokens: s.contextTokens, ...(s.pendingNotes?.length ? { notes: s.pendingNotes } : {}), ...(question ? { question } : {}) };
+      this.addItem(s, { id, kind: "user", text: shown, at: Date.now(), rewind: true });
+    } else if (kind !== "steer") this.addItem(s, { id: newId("u"), kind: "user", text: shown, at: Date.now() }); // steering: shown when sent
     const notes = kind !== "subagent" && s.pendingNotes?.length ? s.pendingNotes.join("\n") + "\n\n" : "";
     if (notes) s.pendingNotes = undefined;
     s.messages.push({ role: "user", content: notes + (kind === "wake" ? `[Notification from your timers/watchers or background subagents — not typed by the user]\n${prompt}` : prompt) });
@@ -390,6 +592,8 @@ export class Agent {
     // the conversation anyway), and the status panel is not part of it (see maybeCompact).
     const memory = await this.d.memory.get().catch(() => "");
     const runStarted = Date.now();
+    const endHooks = kind === "subagent" ? [] : hooksFor(this.d.hooks, "turnEnd", s.workspaceRoot);
+    let retries = 0, checkedEdits = 0, failing = false;
 
     try {
       for (let round = 0; ; round++) {
@@ -423,7 +627,34 @@ export class Agent {
 
         if (!res.toolCalls.length) {
           if (run.steer?.length && !signal.aborted) continue; // the user sent something meanwhile: answer it too
+          // turnEnd hooks with "retry": while they fail, the agent gets the output and goes on.
+          const edits = run.edits ?? 0;
+          const checks = endHooks.filter((h) => h.retry > 0 && (h.always ? edits > checkedEdits || !retries : edits > checkedEdits));
+          if (checks.length && !signal.aborted) {
+            checkedEdits = edits;
+            const problems: string[] = [];
+            let left = 0;
+            for (const h of checks) {
+              const r = await this.showHook(s, run, "turnEnd", h, this.hookVars(s, { summary: res.content.slice(0, 500) }), signal);
+              if (r.ok || signal.aborted) continue;
+              problems.push(`"${hookLabel(h)}" (${r.summary}):\n${clipOutput(r.output)}`);
+              left = Math.max(left, h.retry - retries);
+            }
+            if (signal.aborted) break;
+            failing = problems.length > 0;
+            if (failing && left > 0) {
+              retries++;
+              s.messages.push({ role: "user", content: `[Automatic check of the user after your work, not typed by the user. It failed; fix the cause, then finish:]\n${problems.join("\n\n")}` });
+              continue;
+            }
+          }
+          if (failing) { failing = false; this.notice(s, `A turnEnd check still fails after ${retries} more attempt(s).`, "warn"); }
           finalText = res.content;
+          for (const h of endHooks) {
+            if (h.retry > 0 || (!h.always && !edits) || signal.aborted) continue;
+            await this.showHook(s, run, "turnEnd", h, this.hookVars(s, { summary: finalText.slice(0, 500) }), signal);
+          }
+          if (run.steer?.length && !signal.aborted) continue; // sent while a hook ran
           if (!finalText.trim()) this.notice(s, res.finishReason === "length" ? "The model hit its output limit." : "The model returned an empty answer.", "warn");
           break;
         }
@@ -573,6 +804,16 @@ export class Agent {
       return { result: `Error: ${msg}` };
     }
 
+    if (name === "run_shell" && prepared.approval) {
+      const refused = await this.beforeCommand(s, run, String(args.command), prepared.approval, signal);
+      if (refused !== null) {
+        item.status = "denied"; item.summary = `blocked by a hook: ${refused.split("\n")[0].slice(0, 120)}`;
+        this.updateItem(s, item);
+        this.d.journal.append({ type: "tool", sessionId: s.id, tool: name, ok: false, atMs: Date.now() });
+        return { result: `A rule of the user (hook) blocked this command: ${refused}\nDo not work around it; explain what you wanted to do or ask how to proceed.` };
+      }
+    }
+
     let hunks: boolean[] | undefined;
     if (prepared.approval) {
       item.diff = prepared.approval.diff;
@@ -619,7 +860,11 @@ export class Agent {
     if (out.snapshot) item.undo = out.snapshot;
     this.updateItem(s, item);
     this.d.journal.append({ type: "tool", sessionId: s.id, tool: name, ok: !out.isError, atMs: Date.now() });
-    if (!out.isError && (name === "write_file" || name === "edit_file")) this.audit("diff-applied", `${s.id}: ${out.summary}`);
+    if (!out.isError && (name === "write_file" || name === "edit_file")) {
+      this.audit("diff-applied", `${s.id}: ${out.summary}`);
+      run.edits = (run.edits ?? 0) + 1;
+      out.result += await this.afterEdit(s, run, item, String(args.path), signal);
+    }
     if (name === "run_shell") this.audit("shell", `${s.id}: ${args.command} → ${out.summary}`);
     return { result: out.result, attach: out.attach, stop: out.stop };
   }
@@ -641,6 +886,7 @@ export class Agent {
     const { approval, decision, decidedBy, hunks } = this.d.approvals.request(s.id, item.id, info);
     this.setStatus(s, run, { phase: "approval", line: `waiting for approval: ${info.summary}` });
     this.emit(s.id, { type: "approval", approval });
+    this.needsYou(s, `approval: ${info.summary}`);
     const d = await decision;
     this.record(s, d, decidedBy(), info);
     if (d === "approved") item.approvedBy = "user";
@@ -709,6 +955,7 @@ export class Agent {
           const item = this.addItem(s, { id: newId("q"), kind: "question", text, at: Date.now(), ...(options.length ? { options } : {}) });
           s.pendingQuestion = item.id;
           this.d.store.saveNow(s);
+          this.needsYou(s, `question: ${text.slice(0, 300)}`);
           return { result: "The question is shown to the user. Your turn ends now; their answer arrives as the next user message.", summary: "waiting for your answer", stop: true };
         } })));
     }
@@ -987,6 +1234,7 @@ export class Agent {
     try {
       append(`▶ ${task.split("\n")[0].slice(0, 160)}`);
       const text = await this.turn(child, task, childRun, "subagent");
+      parentRun.edits = (parentRun.edits ?? 0) + (childRun.edits ?? 0);
       if (!item) this.cancelledChildren.delete(child.id);
       return {
         childId: child.id,
@@ -1030,6 +1278,7 @@ export class Agent {
       { role: "system", content: "You compress coding-agent conversations. Write a dense summary that lets the agent continue: the user's goals and requests, decisions, files created or changed (with paths), commands run and their results, open problems and next steps. Use bullet points." },
       { role: "user", content: `${s.summary ? `Earlier summary:\n${s.summary}\n\n` : ""}Conversation to summarize:\n${transcript.slice(-150_000)}` },
     ], signal);
+    this.d.store.closeEpoch(s); // keep the full messages for rewind
     // The update_status calls may be among the summarized messages: keep the panel's last entry.
     const panel = s.panel?.at(-1);
     s.summary = summary.trim() + (panel ? `\n\nStatus panel at this point (written by you): ${panel.phase} — ${panel.text}` : "");

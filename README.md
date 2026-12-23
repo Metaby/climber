@@ -53,6 +53,7 @@ Run **Climber: Open Config** in VS Code; it creates the file from [`config.examp
 | `sideModel` | Small model for titles and auto approval (`false` = off; with a relay, the relay's is used) |
 | `compactionThreshold`, `maxParallelSubagents` | Defaults (a relay can set them per model) |
 | `shell` | `auto`, `bash`, `powershell`, `sh` or a path |
+| `hooks` | Your own commands at fixed moments (see Hooks); none by default |
 | `runWithoutVsCode` | Default `false`: the sidecar pauses running turns and exits 20 s after the last VS Code window closes. `true`: it keeps running, and the device can use every folder VS Code has opened before |
 | `workspaces` | With `runWithoutVsCode`: more folders the device may use |
 
@@ -67,6 +68,22 @@ folder is opened again); the others go on. With `runWithoutVsCode`, nothing paus
 opening VS Code once starts the sidecar again, or start it yourself with `node <extension>/dist/sidecar/index.js`.
 
 VS Code settings: `climber.configFile` (another path) and `climber.nodePath`.
+
+### Hooks
+
+Hooks run your own commands at fixed moments. Nothing runs unless you add it to `~/.climber/config.json`
+(commented examples in [`config.example.jsonc`](config.example.jsonc)); `/hooks` shows what is active.
+
+| Moment | When | If it fails |
+|---|---|---|
+| `beforeCommand` | Before a shell command | The command is refused and the agent is told why; if the hook itself breaks or times out, you decide |
+| `afterEdit` | After a file is written (formatter, type check) | The agent sees the output |
+| `turnEnd` | The agent is done and changed files | With `retry`, the agent gets the output and goes on, at most that many times |
+| `needsYou` | An approval or a question waits | Noted in the audit log |
+
+Hooks in a project folder are ignored on purpose: they would run without approval. A hook can never
+approve anything. Hooks run on the laptop with the same reduced environment as shell commands. A hook
+such as `npm test` runs the project's code, including what the agent just wrote, without asking.
 
 ### Relay: `relay.config.json`
 
@@ -98,13 +115,15 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
   auto mode. These checks read the command text: they are a guard, not an OS-level sandbox, and do
   not see what a script or program does once it runs.
 - Host access (`/host`, per chat, confirmed) lifts the workspace boundary for that chat only.
-- Every applied edit keeps a snapshot for Undo (laptop, 7 days).
+- Every applied edit keeps a snapshot for Undo and rewind (laptop, 7 days). A rewind puts back only
+  files that nobody else changed since; effects of shell commands stay.
+- Climber's own settings (`~/.climber`) are never changed without asking, also with host access in auto mode.
 - The relay key travels in the `x-climber-key` header; the parts check each other's protocol
   number (`docs/PROTOCOL.md`).
 
 ## Slash commands
 
-`/clear` `/compact` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/audit` `/version` `/id` `/auto` `/host` `/manual`
+`/clear` `/compact` `/rewind` `/model` `/belay` `/memory` `/status [min|off]` `/watchers` `/hooks` `/audit` `/version` `/id` `/auto` `/host` `/manual`
 — type `/` for suggestions with explanations, or tap the command hint under the input for the list.
 
 ## Repository

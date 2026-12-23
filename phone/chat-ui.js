@@ -14,11 +14,13 @@
   const COMMANDS = [
     { name: "/clear", desc: "Archive this chat and start a fresh one in the same workspace." },
     { name: "/compact", desc: "Summarize the conversation so far to free up context." },
+    { name: "/rewind", desc: "Go back to before one of your messages: the chat and, if you want, the files." },
     { name: "/model", desc: "See the available models and switch to another one." },
     { name: "/belay", desc: "Show the instructions and context files the agent has loaded." },
     { name: "/memory", desc: "View and edit the memory shared by all workspaces." },
     { name: "/status", arg: "<minutes|off>", desc: "Ask for a status update every N minutes during long tasks." },
     { name: "/watchers", desc: "List this chat's timers and watchers." },
+    { name: "/hooks", desc: "Show your hooks: your own commands that run at fixed moments." },
     { name: "/audit", desc: "Show the audit log kept on the workstation." },
     { name: "/version", desc: "Show the version of each part of Climber and whether they match." },
     { name: "/id", desc: "Show this chat's session ID, ready to copy." },
@@ -251,7 +253,15 @@
 
     function build(entry) {
       const it = entry.item;
-      if (it.kind === "user") return h("div", "c-user", it.text);
+      if (it.kind === "user") {
+        const u = h("div", "c-user", it.text);
+        if (it.rewind && !st.readOnly) {
+          const b = h("button", "c-rewind", "↶"); b.title = "Rewind to before this message"; b.setAttribute("aria-label", b.title);
+          b.onclick = () => rewindDialog(it);
+          u.appendChild(b);
+        }
+        return u;
+      }
       if (it.kind === "notice") return h("div", "c-notice " + (it.level || ""), it.text);
       if (it.kind === "assistant") { const d = h("div", "c-assistant"); d.appendChild(markdown(it.text)); return d; }
       if (it.kind === "thinking") {
@@ -509,6 +519,7 @@
           }
           break;
         case "panel": setPanel(ev.entries); break;
+        case "reset": open(sessionId).catch((e) => localNotice(String(e.message || e), "error")); break;
         case "turn-end": refreshThinkingTitles(); host.onTurnEnd && host.onTurnEnd(ev, st.meta); break;
       }
     }
@@ -618,6 +629,62 @@
           }
         }
       } catch (e) { setBusy(false); body.textContent = String(e.message || e); }
+    }
+
+    /** Rewind: show what would happen, then go back to before that message. */
+    async function rewindDialog(it) {
+      if (st.busy) { localNotice("The agent is working: wait for it, or press Stop, then rewind.", "warn"); return; }
+      const sid = st.sessionId;
+      let info;
+      try { info = await host.rpc("session/rewindInfo", { sessionId: sid, itemId: it.id }); }
+      catch (e) { localNotice(String(e.message || e), "warn"); return; }
+      const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet c-rewinds");
+      sh.appendChild(h("h3", null, "Rewind to before this message?"));
+      const body = h("div", "txt");
+      body.appendChild(h("div", "msg", info.text.length > 200 ? info.text.slice(0, 200) + "…" : info.text));
+      body.appendChild(h("p", null, "This message and everything after it is removed from the chat for good. Its text goes back into the input."));
+      const back = info.files.filter((f) => f.action !== "keep"), keep = info.files.filter((f) => f.action === "keep");
+      const list = (label, rows) => { if (!rows.length) return; body.appendChild(h("div", "lbl", label)); for (const r of rows) body.appendChild(h("div", "f", r)); };
+      list("Files Climber can put back", back.map((f) => f.path + (f.action === "delete" ? " (created since: deleted again)" : "")));
+      list("Files that stay as they are", keep.map((f) => `${f.path}: ${f.reason}`));
+      list("Commands run since then (their effects stay)", info.commands.slice(0, 8).concat(info.commands.length > 8 ? [`… and ${info.commands.length - 8} more`] : []));
+      const btns = h("div", "btns");
+      const shut = () => ov.remove();
+      const no = h("button", "c-btn", "Cancel"); no.onclick = shut;
+      const go = async (files) => {
+        for (const b of btns.querySelectorAll("button")) b.disabled = true;
+        try {
+          const r = await host.rpc("session/rewind", { sessionId: sid, itemId: it.id, files });
+          shut();
+          if (st.sessionId === sid && !input.value.trim()) { input.value = r.text; autosize(); updateSend(); }
+        } catch (e) { shut(); localNotice(String(e.message || e), "error"); }
+      };
+      btns.appendChild(no);
+      const chat = h("button", "c-btn" + (back.length ? "" : " primary"), back.length ? "Chat only" : "Rewind"); chat.onclick = () => go(false);
+      btns.appendChild(chat);
+      if (back.length) { const both = h("button", "c-btn primary", "Chat and files"); both.onclick = () => go(true); btns.appendChild(both); }
+      sh.append(body, btns); ov.appendChild(sh);
+      ov.onclick = (e) => { if (e.target === ov) shut(); };
+      document.body.appendChild(ov);
+    }
+
+    /** /rewind: pick one of your messages, newest first. */
+    function rewindPicker() {
+      const points = [...st.items.values()].map((e) => e.item).filter((i) => i.kind === "user" && i.rewind).reverse();
+      if (!points.length) { localNotice("There is no message to go back to yet (chats from before this feature cannot be rewound)."); return; }
+      const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet c-cmds");
+      sh.appendChild(h("h3", null, "Rewind to before…"));
+      const list = h("div", "list");
+      for (const it of points) {
+        const row = h("button", "row");
+        row.append(h("span", "msg", it.text.replace(/\s+/g, " ").slice(0, 120)), h("span", "desc", new Date(it.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" })));
+        row.onclick = () => { ov.remove(); rewindDialog(it); };
+        list.appendChild(row);
+      }
+      const btns = h("div", "btns"); const close = h("button", "c-btn", "Close"); close.onclick = () => ov.remove(); btns.appendChild(close);
+      sh.append(list, btns); ov.appendChild(sh);
+      ov.onclick = (e) => { if (e.target === ov) ov.remove(); };
+      document.body.appendChild(ov);
     }
 
     /** "This chat is archived" with a Restore button (VS Code and device). */
@@ -775,6 +842,14 @@
         case "/host": if (!need()) return; toggleHost(); return;
         case "/manual": if (!need()) return; await host.rpc("session/setMode", { sessionId: sid, mode: "manual" }); localNotice("Manual approval: every edit and command asks you first."); return;
         case "/model": { await modelPicker(); return; }
+        case "/rewind": if (!need()) return; rewindPicker(); return;
+        case "/hooks": {
+          const r = await host.rpc("hooks/list", {});
+          const rows = r.hooks.map((x) => `${x.event}\n    ${x.run}` + [["match", x.match], ["files", x.files], ["workspace", x.workspace], ["retry", x.retry]].filter(([, v]) => v).map(([k, v]) => `\n    ${k}: ${v}`).join(""));
+          sheet("Hooks", (r.problems.length ? "Problems in your config:\n" + r.problems.map((p) => "  " + p).join("\n") + "\n\n" : "")
+            + (rows.join("\n\n") || "No hooks are configured, so nothing extra runs.") + "\n\nHooks are set in the laptop's ~/.climber/config.json (\"Climber: Open Config\" in VS Code) and apply after \"Climber: Restart Sidecar\".", false);
+          return;
+        }
         case "/belay": {
           if (!need()) return;
           const r = await host.rpc("session/context", { sessionId: sid });

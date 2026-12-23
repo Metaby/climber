@@ -33,6 +33,13 @@ to remote + branch + commits, re-checked before running), single-use, 5-minute e
 task, first decision wins across VS Code and device, decider recorded. Edits can be accepted per
 change in the chat card (VS Code and device) and in the diff editor. Applied edits can be undone, also those of subagents (from the subagent's row).
 
+**Rewind**: from any of your messages (button next to it, or `/rewind`) the chat goes back to before
+it, also across compactions, and on request the files Climber edited since (subagents included).
+Files changed by anyone else since, and effects of commands, stay and are listed.
+
+**Hooks**: the user's commands before a shell command, after an edit, at the end of a turn and when
+the agent waits for the user; only from the personal config, none by default; `/hooks` lists them.
+
 **Host access**: per-session opt-in (`/host`, confirmed; red chip): file tools may leave the
 workspace, commands get the full environment; inherited by subagents; audited.
 
@@ -68,10 +75,11 @@ quick test afterwards.
 - **Confirmed by hand** (2026-12-23): end to end on the workstation (LAN and public endpoint),
   push notifications that close once answered, questions, `/version`, host access, `read_chat`,
   the approval tags, images in the chat.
-- **Not yet tried by hand**: Undo (also of subagent edits), steering a running turn,
+- **Not yet tried by hand**: rewind and hooks with a real model, Undo (also of subagent edits), steering a running turn,
   `subagentMode: "continue"` with a real model.
 - **Background subagents** (`subagentMode: "continue"`) do not continue after a sidecar restart:
   their row is marked interrupted and the main agent is told, so it can start them again.
+- **Rewind** needs a chat started after the feature was added, and the laptop that has its snapshots.
 - **Browser tabs** other than localhost are matched by window title; outside auto mode they ask.
 - Reading a browser's address bar works in Chromium browsers and Firefox on Windows only.
 - **Screenshots** are Windows-only. Window captures of Chrome (when its window is hidden) and

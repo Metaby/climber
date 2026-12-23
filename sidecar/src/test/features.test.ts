@@ -35,7 +35,7 @@ const isSub = (m: ChatMessage[]) => String(m[0].content).includes("You are a sub
 function setup(llm: Llm, opts: { relay?: RelayClient; answer?: (ev: any) => Record<string, unknown> | null; sidecar?: Partial<SidecarOptions> } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), "climber-f-"));
   const ws = mkdtempSync(join(tmpdir(), "climber-fws-"));
-  const sidecar = createSidecar({ dataDir, version: "0.2.0", build: "test", getLlm: async () => llm, watcherIntervalMs: null, retryBaseMs: 5, resumeDelayMs: 0, relay: opts.relay ?? null, ...opts.sidecar });
+  const sidecar = createSidecar({ dataDir, memoryFile: join(dataDir, "memory.md"), version: "0.2.0", build: "test", getLlm: async () => llm, watcherIntervalMs: null, retryBaseMs: 5, resumeDelayMs: 0, relay: opts.relay ?? null, ...opts.sidecar });
   const events: SessionEvent[] = [];
   let client: Client;
   client = sidecar.addClient("test", (_sid, ev) => {

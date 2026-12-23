@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSyn
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { ToolSpec } from "./llm.js";
 import { lineDiff, diffStats, computeHunks, applyHunks, type DiffLine, type Hunk } from "./diff.js";
-import { runShell, sandboxEnv, shellKind, outsidePaths, isInstallCommand, isGitHookRisk, killsByName } from "./shell.js";
+import { globToRegex, runShell, sandboxEnv, shellKind, outsidePaths, isInstallCommand, isGitHookRisk, killsByName } from "./shell.js";
 import { gitApprovalContext } from "./gitinfo.js";
+import { homedir } from "node:os";
+import { CONFIG_FILE } from "./config.js";
 import type { Skill } from "./skills.js";
 
 export class FileConflictError extends Error {}
@@ -85,6 +87,9 @@ export class Workspace {
     this.readHashes[full.toLowerCase()] = hash(content);
   }
 
+  /** The agent counts as knowing this content (a formatter hook changed the file after its edit). */
+  noteContent(full: string, content: string): void { this.readHashes[full.toLowerCase()] = hash(content); }
+
   /** Kept for the old API/tests: apply a single replacement with the write guard. */
   applyEdit(p: string, oldText: string, newText: string): string {
     const full = this.resolve(p);
@@ -162,6 +167,15 @@ export interface ToolHost {
   extra?: ExtraTool[];
 }
 
+/**
+ * Climber's own settings (config with the hooks, keys, sessions) are always a human decision,
+ * also with host access in auto mode: the agent must not change the rules it works under.
+ */
+function ownSettings(full: string): string[] {
+  const inside = (dir: string) => { const rel = relative(dir.toLowerCase(), full.toLowerCase()); return !rel.startsWith("..") && !isAbsolute(rel); };
+  return inside(join(homedir(), ".climber")) || full.toLowerCase() === resolve(CONFIG_FILE).toLowerCase() ? ["changes Climber's own settings or data"] : [];
+}
+
 /** The file uses Windows line endings throughout (no lone "\n"). */
 const isCrlf = (s: string) => s.includes("\r\n") && !/(^|[^\r])\n/.test(s);
 const toCrlf = (s: string) => s.replace(/\r?\n/g, "\r\n");
@@ -192,20 +206,6 @@ const MAX_RESULT = 30_000;
 
 function clip(s: string, max = MAX_RESULT): string {
   return s.length > max ? s.slice(0, max) + `\n… [truncated, ${s.length - max} more characters]` : s;
-}
-
-function globToRegex(glob: string): RegExp {
-  let re = "";
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i];
-    if (c === "*") {
-      if (glob[i + 1] === "*") { re += ".*"; i++; if (glob[i + 1] === "/") i++; }
-      else re += "[^/]*";
-    } else if (c === "?") re += "[^/]";
-    else if (c === "{") { const end = glob.indexOf("}", i); re += `(${glob.slice(i + 1, end).split(",").map((x) => x.replace(/[.+^$()|[\]\\]/g, "\\$&")).join("|")})`; i = end; }
-    else re += c.replace(/[.+^$()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`, "i");
 }
 
 function* walk(dir: string, depth = 0): Generator<string> {
@@ -387,7 +387,7 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
       return {
         approval: {
           kind: "edit", title: `${verb} ${ws.rel(full)}`, summary: `${verb.toLowerCase()} ${ws.rel(full)} (+${st.added} −${st.removed})`,
-          path: ws.rel(full), diff, newContent: content, oldContent: old ?? "", hunks,
+          path: ws.rel(full), diff, newContent: content, oldContent: old ?? "", hunks, forceManual: ownSettings(full),
         },
         execute: async (_signal, _out, opts) => {
           ws.checkFresh(full);
@@ -416,7 +416,7 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
       return {
         approval: {
           kind: "edit", title: `Edit ${ws.rel(full)}`, summary: `edit ${ws.rel(full)} (+${st.added} −${st.removed})`,
-          path: ws.rel(full), diff, newContent: updated, oldContent: current, hunks,
+          path: ws.rel(full), diff, newContent: updated, oldContent: current, hunks, forceManual: ownSettings(full),
         },
         execute: async (_signal, _out, opts) => {
           ws.checkFresh(full);
@@ -429,7 +429,8 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
       const timeoutMs = Math.min(Math.max(Number(args.timeout_sec) || 120, 1), 600) * 1000;
       // Sandbox (default): outside paths and installs always ask. Host access lifts both
       // (spec: host access = no workspace boundary, unrestricted network); git still asks.
-      const outside = ws.hostAccess ? [] : outsidePaths(command, ws.root);
+      const paths = outsidePaths(command, ws.root);
+      const outside = ws.hostAccess ? paths.filter((p) => /[\\/]\.climber(?=[\\/]|$)/i.test(p)) : paths;
       const forceManual: string[] = [];
       if (outside.length) forceManual.push(`touches paths outside the workspace: ${outside.join(", ")}`);
       if (!ws.hostAccess && isInstallCommand(command)) forceManual.push("installs packages (network)");

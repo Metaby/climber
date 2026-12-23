@@ -80,6 +80,9 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `session/watchers`, `watcher/cancel` | `sessionId` / `id` | |
 | `approval/respond` | `id, approved, contentHash?, hunks?` | first answer wins; `hunks`: which changes of an edit to apply |
 | `edit/undo` | `sessionId, itemId` | restore a file from the snapshot taken before that write |
+| `session/rewindInfo` | `sessionId, itemId` | what going back to before that user message (`rewind: true`) would do: `{text, files: [{path, action: "restore" \| "delete" \| "keep", reason?}], commands}` |
+| `session/rewind` | `sessionId, itemId, files` | removes that message and everything after it, with `files: true` also puts files back; `{text, restored, kept}`; refused while the agent works |
+| `hooks/list` | | `{hooks: [{event, run, match?, files?, workspace?, retry?}], problems}` |
 | `memory/get`, `memory/set` | `content` | the shared memory file |
 | `audit/list` | `limit?` | |
 | `pairing/issue`, `devices/list`, `devices/revoke` | | editor only |
@@ -96,6 +99,7 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `meta` | `session` | title, mode, host access, archived; `session.deleted` when deleted |
 | `panel` | `entries` | the status panel |
 | `turn-end` | `text, ok` | |
+| `reset` | | the transcript was shortened (rewind): call `session/open` again |
 
 Transcript items (`kind`): `user`, `assistant`, `thinking`, `notice` (`level`), `question`
 (`text, options?, answer?`: the agent's `ask_user`; the next user message answers it) and `tool`

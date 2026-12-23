@@ -38,6 +38,10 @@ button { font: inherit; color: inherit; }
 .c-empty { margin: auto; text-align: center; color: var(--faint); }
 .c-empty svg { opacity: .5; }
 .c-user { align-self: flex-end; max-width: 85%; background: var(--user); padding: 8px 13px; border-radius: 14px 14px 4px 14px; white-space: pre-wrap; word-break: break-word; }
+.c-user { position: relative; }
+.c-rewind { position: absolute; right: calc(100% + 4px); top: 50%; transform: translateY(-50%); width: 30px; height: 30px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; opacity: .55; }
+.c-rewind:hover, .c-rewind:focus-visible { background: var(--panel2); color: var(--text); opacity: 1; }
+@media (hover: hover) { .c-rewind { opacity: 0; } .c-user:hover .c-rewind { opacity: 1; } }
 .c-assistant { align-self: stretch; word-break: break-word; }
 .c-assistant > :first-child { margin-top: 0; } .c-assistant > :last-child { margin-bottom: 0; }
 .c-notice { align-self: center; font-size: 12px; color: var(--muted); padding: 2px 10px; border-radius: 10px; background: var(--panel); text-align: center; max-width: 90%; }
@@ -148,6 +152,13 @@ button { font: inherit; color: inherit; }
 .c-cmds .row .name { font-family: var(--mono); font-size: 13px; color: var(--accent); }
 .c-cmds .row .desc { font-size: 12.5px; color: var(--muted); }
 .c-cmds .row.active .desc { color: var(--text); }
+.c-cmds .row .msg { font-size: 13.5px; }
+.c-rewinds { width: min(520px, 100%); }
+.c-rewinds .txt { padding: 12px 14px; overflow-y: auto; font-size: 13px; color: var(--muted); }
+.c-rewinds .txt p { margin: 10px 0; }
+.c-rewinds .msg { background: var(--user); color: var(--text); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; }
+.c-rewinds .lbl { margin-top: 10px; font-size: 12px; color: var(--text); font-weight: 600; }
+.c-rewinds .f { font-family: var(--mono); font-size: 12px; padding: 2px 0; word-break: break-word; }
 .c-idnote { display: inline-flex; align-items: center; gap: 6px; }
 .c-idnote code { font-family: var(--mono); color: var(--text); user-select: all; }
 .c-copyid { display: inline-flex; align-items: center; justify-content: center; padding: 6px; border-radius: 6px; border: 1px solid var(--border); background: var(--panel2); color: var(--muted); cursor: pointer; }

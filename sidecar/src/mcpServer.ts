@@ -34,7 +34,7 @@ async function main(): Promise<void> {
   const sidecar = createSidecar({
     dataDir, version: VERSION, build: "mcp",
     getLlm: access.getLlm, sideModel: access.sideModel, models: access.models, relay,
-    compactionPct: cfg.compactionThreshold, maxParallelSubagents: cfg.maxParallelSubagents,
+    compactionPct: cfg.compactionThreshold, hooks: cfg.hooks, maxParallelSubagents: cfg.maxParallelSubagents,
   });
   const approveAll = process.env.CLIMBER_MCP_APPROVAL === "allow";
   const logs = new Map<string, string[]>();
