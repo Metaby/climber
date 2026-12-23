@@ -519,14 +519,15 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
       case "status/dismiss": {
         // Remove one status entry (at) or all of a chat's entries from its status panel.
         const s = requireSession(p.sessionId);
-        const before = s.panel?.length ?? 0;
+        const old = s.panel ?? [];
+        let left: typeof old = [];
         if (typeof p.at === "number") {
           // Exactly one entry (two can share a millisecond): the first with this time (and text, if given).
-          const i = (s.panel ?? []).findIndex((e) => e.at === p.at && (typeof p.text !== "string" || e.text === p.text));
-          if (i >= 0) s.panel = [...s.panel!.slice(0, i), ...s.panel!.slice(i + 1)];
-        } else s.panel = [];
-        if (s.panel.length !== before) { store.saveNow(s); emit(s.id, { type: "panel", entries: s.panel }); }
-        return { removed: before - s.panel.length };
+          const i = old.findIndex((e) => e.at === p.at && (typeof p.text !== "string" || e.text === p.text));
+          left = i >= 0 ? [...old.slice(0, i), ...old.slice(i + 1)] : old;
+        }
+        if (left.length !== old.length) { s.panel = left; store.saveNow(s); emit(s.id, { type: "panel", entries: left }); }
+        return { removed: old.length - left.length };
       }
       case "status/overview": {
         // Every chat of these folders with status entries or a running status timer, newest first.
