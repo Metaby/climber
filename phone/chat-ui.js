@@ -247,8 +247,12 @@
       if (it.kind === "thinking") {
         const row = h("div", "c-row thinking");
         const hd = h("div", "h"); hd.append(h("span", "glyph", "✻"), h("span", "ttl", st.busy && isLast(it.id) ? "Thinking…" : "Thought"), h("span", "sum", ""));
-        hd.onclick = () => row.classList.toggle("open");
         const body = h("div", "body", it.text);
+        hd.onclick = () => {
+          const stick = nearBottom();
+          // Opened: start at the newest thought, and keep the log's end in view if it was there.
+          if (row.classList.toggle("open")) requestAnimationFrame(() => { body.scrollTop = body.scrollHeight; if (stick) log.scrollTop = log.scrollHeight; });
+        };
         row.append(hd, body);
         return row;
       }
@@ -401,7 +405,14 @@
         for (const qid of renderQueued) {
           const e = st.items.get(qid);
           if (!e) continue;
-          if (e.item.kind === "thinking" && e.el) { e.el.querySelector(".body").textContent = e.item.text; continue; }
+          if (e.item.kind === "thinking" && e.el) {
+            // Follow the generation to the end, unless the reader scrolled up inside the block.
+            const b = e.el.querySelector(".body");
+            const follow = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
+            b.textContent = e.item.text;
+            if (follow) b.scrollTop = b.scrollHeight;
+            continue;
+          }
           renderItem(e.item);
         }
         renderQueued.clear();
