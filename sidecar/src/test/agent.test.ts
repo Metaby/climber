@@ -146,12 +146,12 @@ test("sandbox: paths outside the workspace come back as tool errors, loop contin
   assert.match((t.llm.seen[1].at(-1) as any).content, /outside the workspace/);
 });
 
-test("a busy session rejects a second prompt; cancel stops the turn", async () => {
+test("a second prompt in a busy session steers it (no second turn); cancel stops the turn", async () => {
   const t = setup([{ calls: [{ name: "write_file", args: { path: "c.txt", content: "x" } }] }], { approve: "none" });
   const id = await newSession(t);
   const running = prompt(t, id, "first");
   await new Promise((r) => setTimeout(r, 50));
-  await assert.rejects(t.sidecar.handle(t.client, { method: "session/prompt", params: { sessionId: id, text: "second" } }), /still working/);
+  assert.deepEqual(await t.sidecar.handle(t.client, { method: "session/prompt", params: { sessionId: id, text: "second" } }), { ok: true, steered: true });
   await t.sidecar.handle(t.client, { method: "session/cancel", params: { sessionId: id } });
   await running;
   assert.equal(existsSync(join(t.ws, "c.txt")), false);

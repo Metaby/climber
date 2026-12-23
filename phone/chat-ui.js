@@ -221,8 +221,14 @@
       ctxFill.style.width = Math.max(pct, pct > 0 ? 1 : 0) + "%";
       ctxFill.style.background = pct >= thr ? "var(--danger)" : pct >= thr * 0.75 ? "var(--warn)" : "var(--ok)";
       ctx.title = `context ${pct}% (compacts at ${thr}%)`;
-      send.textContent = st.busy ? "Stop" : "Send";
-      send.classList.toggle("stop", st.busy);
+      updateSend();
+    }
+    /** While the agent works: Stop with an empty input, Send (steering) when there is text. */
+    function updateSend() {
+      const stop = st.busy && !input.value.trim();
+      send.textContent = stop ? "Stop" : "Send";
+      send.classList.toggle("stop", stop);
+      send.title = st.busy && !stop ? "Send it now: the agent reads it before its next step" : "";
     }
 
     // ---- items
@@ -267,7 +273,7 @@
         const hd = h("div", "h"); hd.append(h("span", "glyph", glyph), h("span", "ttl", it.title), h("span", "sum", it.summary || (it.status === "running" ? "running…" : it.status === "waiting" ? "waiting for approval" : "")));
         if (it.approvedBy === "auto" || it.approvedBy === "side-model") {
           // Subtle mark: approved without asking (auto mode) or after the side model checked the command.
-          const by = h("span", "c-by " + it.approvedBy, it.approvedBy === "auto" ? "auto" : "side model");
+          const by = h("span", "c-by " + it.approvedBy, it.approvedBy === "auto" ? "auto-approved" : "approved by side model");
           by.title = it.approvedBy === "auto" ? "Approved automatically (auto mode)" : "Approved by the side model (auto mode)";
           hd.appendChild(by);
         }
@@ -284,7 +290,8 @@
         const body = h("div", "body");
         const ap = st.approvals.get(it.id);
         const hunked = ap && it.status === "waiting" && ap.hunks && ap.hunks.length > 1;
-        if (it.command && it.name === "run_shell") body.appendChild(h("div", "out", "$ " + it.command + (it.detail ? "\n" + it.detail : "")));
+        // While the approval card shows the command, the row does not repeat it.
+        if (it.command && it.name === "run_shell") { if (!(ap && it.status === "waiting")) body.appendChild(h("div", "out", "$ " + it.command + (it.detail ? "\n" + it.detail : ""))); }
         else if (it.diff && it.diff.length && !hunked) body.appendChild(diffView(it.diff));
         else if (it.detail) body.appendChild(h("div", "out", it.detail));
         if (it.subEdits && it.subEdits.length) {
@@ -307,10 +314,17 @@
           }
           body.appendChild(box);
         }
-        if (it.image && /^data:image\//.test(it.image)) { const img = h("img", "c-shot"); img.src = it.image; img.alt = it.summary || "screenshot"; body.appendChild(img); }
+        // Images (attach_image, stored screenshots) are shown right away, not inside the collapsed part.
+        let shot = null;
+        if (it.image && /^data:image\//.test(it.image)) {
+          shot = h("img", "c-shot"); shot.src = it.image; shot.alt = it.summary || "image"; shot.title = "Open full size";
+          shot.onclick = (e) => { e.stopPropagation(); imageViewer(it.image, it.summary || ""); };
+        }
         if (ap && it.status === "waiting") { body.prepend(approvalCard(ap)); row.classList.add("open"); }
         if (!body.childNodes.length) body.appendChild(h("div", "sum", it.summary || ""));
-        row.append(hd, body);
+        row.append(hd);
+        if (shot) row.appendChild(shot);
+        row.appendChild(body);
         return row;
       }
       return h("div");
@@ -653,6 +667,19 @@
       return b;
     }
 
+    /** An image at full size over the chat; a tap anywhere closes it. */
+    function imageViewer(src, caption) {
+      const ov = h("div", "c-overlay c-imgview");
+      const img = h("img"); img.src = src; img.alt = caption;
+      ov.appendChild(img);
+      if (caption) ov.appendChild(h("div", "cap", caption));
+      const shut = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
+      const onKey = (e) => { if (e.key === "Escape") shut(); };
+      ov.onclick = shut;
+      document.addEventListener("keydown", onKey);
+      document.body.appendChild(ov);
+    }
+
     /** The command list in a dialog: tap one to run it (or to type its argument). */
     function commandPalette() {
       const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet c-cmds");
@@ -783,8 +810,8 @@
 
     async function submit() {
       if (st.readOnly) return;
-      if (st.busy) { if (st.sessionId) host.rpc("session/cancel", { sessionId: st.sessionId }); return; }
       const text = input.value.trim();
+      if (st.busy && !text) { if (st.sessionId) host.rpc("session/cancel", { sessionId: st.sessionId }); return; }
       if (!text) return;
       input.value = ""; autosize(); hideSuggest();
       if (text.startsWith("/")) { await slash(text).catch((e) => localNotice(String(e.message || e), "error")); return; }
@@ -794,8 +821,10 @@
           const id = await host.createSession();
           await open(id);
         }
-        setStatus(Object.assign({}, st.status || {}, { busy: true, line: "sending…" }));
-        await host.rpc("session/prompt", { sessionId: st.sessionId, text });
+        const steering = st.busy;
+        if (!steering) setStatus(Object.assign({}, st.status || {}, { busy: true, line: "sending…" }));
+        await host.rpc("session/prompt", { sessionId: st.sessionId, text }); // while busy: steers the running turn
+        updateSend();
       } catch (e) {
         setStatus(Object.assign({}, st.status || {}, { busy: false }));
         localNotice(String(e.message || e), "error");
@@ -805,6 +834,7 @@
 
     function autosize() { input.style.height = "auto"; input.style.height = Math.min(200, input.scrollHeight) + "px"; }
     input.addEventListener("input", autosize);
+    input.addEventListener("input", () => updateSend());
 
     // Slash suggestions: typing "/" lists the matching commands above the input, each with its explanation.
     let sugList = [], sugSel = 0;

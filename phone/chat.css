@@ -175,7 +175,10 @@ button { font: inherit; color: inherit; }
 .c-hunk .tog { font-size: 11.5px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--ok); color: var(--ok); background: transparent; cursor: pointer; }
 .c-hunk.off .tog { border-color: var(--danger); color: var(--danger); }
 .c-hunk.off .c-diff { opacity: .4; }
-.c-shot { display: block; max-width: 100%; border: 1px solid var(--border); border-radius: 6px; margin-top: 6px; }
+.c-shot { display: block; max-width: calc(100% - 24px); max-height: 280px; width: auto; margin: 2px 0 6px 24px; border: 1px solid var(--border); border-radius: 6px; cursor: zoom-in; }
+.c-imgview { flex-direction: column; gap: 8px; cursor: zoom-out; background: rgba(0,0,0,.8); }
+.c-imgview img { max-width: 100%; max-height: calc(100% - 40px); border-radius: 6px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
+.c-imgview .cap { color: var(--muted); font-size: 12.5px; }
 .c-input:disabled { opacity: .6; }
 
 /* Model picker */

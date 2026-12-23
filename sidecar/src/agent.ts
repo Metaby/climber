@@ -89,8 +89,8 @@ export function isTransient(err: unknown): boolean {
   return /fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR|socket|terminated|other side closed|model 50[234]|network/i.test(m);
 }
 
-interface Run { abort: AbortController; status: SessionStatus; }
-type TurnKind = "user" | "wake" | "resume" | "subagent";
+interface Run { abort: AbortController; status: SessionStatus; /** Messages the user sent while the turn runs (steering). */ steer?: string[] }
+type TurnKind = "user" | "wake" | "resume" | "subagent" | "steer";
 type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
 interface ToolRun { result: string; stop?: boolean; attach?: string }
 
@@ -220,6 +220,24 @@ export class Agent {
     return this.cancel(sessionId);
   }
 
+  /** A message sent while the agent works: shown now, given to the model before its next step. */
+  steer(sessionId: string, text: string): void {
+    const s = this.d.store.get(sessionId);
+    const run = this.runs.get(sessionId);
+    if (!s || !run) throw new Error("the agent is not working on this session");
+    this.addItem(s, { id: newId("u"), kind: "user", text, at: Date.now() });
+    (run.steer ??= []).push(text);
+    this.d.store.save(s);
+  }
+
+  /** Steering messages into the conversation (between tool results and the next model call). */
+  private takeSteer(s: Session, run: Run): boolean {
+    if (!run.steer?.length) return false;
+    const texts = run.steer.splice(0);
+    s.messages.push({ role: "user", content: `[Sent by the user while you were working; take it into account now:]\n${texts.join("\n\n")}` });
+    return true;
+  }
+
   /** Start a turn. Resolves when it finishes; throws immediately if the session is busy. */
   prompt(sessionId: string, text: string, kind: TurnKind = "user"): Promise<string> {
     const s = this.d.store.get(sessionId);
@@ -232,6 +250,9 @@ export class Agent {
     this.runs.set(sessionId, run);
     return this.turn(s, text, run, kind).finally(() => {
       this.runs.delete(sessionId);
+      // Steering that came too late for this turn (after its last model call) starts the next one.
+      const late = run.steer?.splice(0) ?? [];
+      if (late.length) setImmediate(() => { void this.prompt(sessionId, late.join("\n\n"), "steer").catch(() => {}); });
       this.lastStatus.set(sessionId, run.status);
       if (s.running && !s.running.paused) s.running = undefined;
       this.d.store.saveNow(s);
@@ -333,12 +354,12 @@ export class Agent {
     if (kind !== "subagent") { s.running = { startedAt: Date.now(), prompt: prompt.slice(0, 500) }; this.d.store.saveNow(s); }
     const shown = kind === "wake" ? `⏰ ${prompt}` : kind === "resume" ? `↻ ${prompt}` : prompt;
     // A user message answers a pending ask_user question (buttons or free text).
-    if (kind === "user" && s.pendingQuestion) {
+    if ((kind === "user" || kind === "steer") && s.pendingQuestion) {
       const q = s.items.find((i) => i.id === s.pendingQuestion);
       s.pendingQuestion = undefined;
       if (q && q.kind === "question") { q.answer = prompt.slice(0, 500); this.updateItem(s, q); }
     }
-    this.addItem(s, { id: newId("u"), kind: "user", text: shown, at: Date.now() });
+    if (kind !== "steer") this.addItem(s, { id: newId("u"), kind: "user", text: shown, at: Date.now() }); // steering: shown when sent
     const notes = kind !== "subagent" && s.pendingNotes?.length ? s.pendingNotes.join("\n") + "\n\n" : "";
     if (notes) s.pendingNotes = undefined;
     s.messages.push({ role: "user", content: notes + (kind === "wake" ? `[Notification from your timers/watchers or background subagents — not typed by the user]\n${prompt}` : prompt) });
@@ -377,6 +398,7 @@ export class Agent {
           s.messages.push({ role: "user", content: `[Periodic status update due (every ${s.statusIntervalMin} min, requested by the user): call update_status with a short, clean progress summary, then continue the task.]` });
         }
 
+        if (round > 0) this.takeSteer(s, run);
         const memory = await this.d.memory.get().catch(() => "");
         const system = buildSystemPrompt({
           workspaceRoot: s.workspaceRoot, modelId: llm.info.id, skills: host.skills, memory, summary: s.summary,
@@ -397,6 +419,7 @@ export class Agent {
         this.d.store.save(s);
 
         if (!res.toolCalls.length) {
+          if (run.steer?.length && !signal.aborted) continue; // the user sent something meanwhile: answer it too
           finalText = res.content;
           if (!finalText.trim()) this.notice(s, res.finishReason === "length" ? "The model hit its output limit." : "The model returned an empty answer.", "warn");
           break;
@@ -441,6 +464,9 @@ export class Agent {
     }
     if (signal.aborted) {
       ok = false;
+      // Sent while working, then stopped: the model sees it with the next message.
+      const left = run.steer?.splice(0) ?? [];
+      if (left.length) s.pendingNotes = [...(s.pendingNotes ?? []), `[Sent by the user while you were working, before they stopped you:]\n${left.join("\n\n")}`];
       this.notice(s, s.running?.paused ? `Paused: ${s.running.paused}. It continues when the workspace is open again.` : "Cancelled.", "warn");
     }
 

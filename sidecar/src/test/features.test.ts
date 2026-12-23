@@ -384,6 +384,59 @@ test("read_chat: chats of the same project freely; another project's chat only w
   assert.deepEqual(ap.approval.forceManual, ["reads a chat from another project"]);
 });
 
+test("steering: a message sent while the agent works reaches it before its next step; nothing is cancelled", async () => {
+  let id = "";
+  const seen: string[] = [];
+  const lastText = (m: ChatMessage[]) => contentText(m[m.length - 1].content as any);
+  const steer = (text: string) => { void t.sidecar.handle(t.client, { method: "session/prompt", params: { sessionId: id, text } }); };
+  const llm = new FnLlm((m, n) => {
+    if (n === 0) { steer("also add a README"); return { calls: [{ name: "list_dir", args: { path: "." } }] }; }
+    if (n === 1) { seen.push(lastText(m)); return { content: "listed" }; }
+    if (n === 2) { steer("and say hello"); return { content: "first answer" }; } // during the final answer
+    if (n === 3) { seen.push(lastText(m)); return { content: "hello" }; }
+    return { content: `notes: ${lastText(m)}` };
+  });
+  const t = setup(llm);
+  id = await t.newSession();
+  await t.prompt(id, "list the files");
+  await t.prompt(id, "summarize");
+  assert.match(seen[0], /while you were working[\s\S]*also add a README/);
+  assert.match(seen[1], /while you were working[\s\S]*and say hello/);
+  const r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
+  const users = r.items.filter((i: any) => i.kind === "user").map((i: any) => i.text);
+  assert.deepEqual(users, ["list the files", "also add a README", "summarize", "and say hello"], "each message shown once, when it was sent");
+  assert.ok(!r.items.some((i: any) => i.kind === "notice" && /Cancelled/.test(i.text)), "nothing was cancelled");
+});
+
+test("steering then Stop: the unsent message reaches the model with the next prompt", async () => {
+  let id = "";
+  let release: () => void = () => {};
+  const llm: Llm = {
+    info: { baseUrl: "fake", id: "fake", contextSize: 100_000, vision: false },
+    calls: 0,
+    async stream(messages: ChatMessage[], _t: unknown, h: StreamHandlers) {
+      const n = (this as any).calls++;
+      if (n === 0) {
+        void t.sidecar.handle(t.client, { method: "session/prompt", params: { sessionId: id, text: "use tabs, not spaces" } });
+        await new Promise<void>((r) => { release = r; });
+        throw new Error("aborted");
+      }
+      const text = contentText(messages[messages.length - 1].content as any);
+      h.onContent?.(text);
+      return { content: text, reasoning: "", finishReason: "stop", promptTokens: 1, completionTokens: 1, tokPerSec: 1, toolCalls: [] };
+    },
+  } as any;
+  const t = setup(llm);
+  id = await t.newSession();
+  const first = t.prompt(id, "start");
+  for (let i = 0; i < 100 && !(t.events.some((e) => e.type === "item" && (e as any).item.text === "use tabs, not spaces")); i++) await new Promise((r) => setTimeout(r, 10));
+  await t.sidecar.handle(t.client, { method: "session/cancel", params: { sessionId: id } });
+  release();
+  await first;
+  const out = await t.prompt(id, "go on");
+  assert.match(out, /before they stopped you:[\s\S]*use tabs, not spaces[\s\S]*go on/);
+});
+
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {
   const t = setup(new FnLlm(() => ({ content: "hi" })));
   const second = mkdtempSync(join(tmpdir(), "climber-fws4-"));

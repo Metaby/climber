@@ -157,7 +157,7 @@
 ## Acceptance criteria
 - VS Code provides editor-area agentic chat without a terminal UI.
 - Shared sidecar supports multiple logical sessions and multiple workspaces; it exits after pausing when the last window closes, with no orphaned processes.
-- Device (installable PWA) can pair via QR, start/resume sessions in open workspaces, and use prompts, questions, diffs, approvals and stop — without shell access. Device cannot resume a paused task (unless `runWithoutVsCode` is on). A separate "pause" is not offered: Stop keeps the whole conversation, and the next message continues.
+- Device (installable PWA) can pair via QR, start/resume sessions in open workspaces, and use prompts, questions, diffs, approvals and stop — without shell access. Device cannot resume a paused task (unless `runWithoutVsCode` is on). A separate "pause" is not offered: Stop keeps the whole conversation, and the next message continues. A message sent while the agent works **steers** it: it is shown at once and reaches the model before its next step (after the running tool); Stop (empty input) still stops.
 - Manual and auto shell approval work; side-model failure, timeout (default 30 s, configurable), or unclear verdict falls back to manual approval.
 - Approvals are content-bound, single-use, 5-minute expiry, first decision wins on concurrent responses; expiry pauses the task and notifies.
 - Project-only sandbox mode restricts harness access to the workspace root (symlinks outside blocked); OS-level isolation is optional. Sandbox network: installations need manual approval, web search allowed.
@@ -186,3 +186,6 @@
   device; default pipe permissions; vision-less models after screenshots accepted as is.
 - Cross-session reads (`read_chat` by `/id`): sessions of the same project are read freely, only
   other projects' sessions need approval (the first version asked for every other session).
+- Messages sent while the agent works steer the running turn instead of stopping it. Tool rows say
+  "auto-approved" / "approved by side model"; images are shown in the chat, not inside the
+  collapsed tool row.

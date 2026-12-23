@@ -65,9 +65,11 @@ quick test afterwards.
 
 ## Open
 
-- **Not yet tried by hand**: the command list, `/id` copy and the live session list in a
-  real VS Code window; a push notification reaching the device; question buttons and Undo in daily
-  use; host access; `subagentMode: "continue"` with a real model.
+- **Confirmed by hand** (2026-12-23): end to end on the workstation (LAN and public endpoint),
+  push notifications that close once answered, questions, `/version`, host access, `read_chat`,
+  the approval tags, images in the chat.
+- **Not yet tried by hand**: Undo (also of subagent edits), steering a running turn,
+  `subagentMode: "continue"` with a real model.
 - **Background subagents** (`subagentMode: "continue"`) do not continue after a sidecar restart:
   their row is marked interrupted and the main agent is told, so it can start them again.
 - **Browser tabs** other than localhost are matched by window title; outside auto mode they ask.
@@ -75,7 +77,6 @@ quick test afterwards.
 - **Screenshots** are Windows-only. Window captures of Chrome (when its window is hidden) and
   of the new Paint/Photos come back black; Climber does not detect that yet. `attach_image` is
   the reliable way to show rendered images.
-- Stored screenshots and attached images sit inside the (collapsed) tool row; one tap opens them.
 - Background processes the agent starts (dev servers) are not tracked; they keep running until
   the agent or the user stops them.
 - **After the MVP**: OS-level sandbox (container-based), ACP adapter, a stricter pipe ACL, dropping

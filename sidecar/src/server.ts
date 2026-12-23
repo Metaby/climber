@@ -327,6 +327,8 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         const text = String(p.text ?? p.prompt ?? "").trim();
         if (!text) throw new Error("empty prompt");
         if (client.subs !== "all") client.subs.add(s.id);
+        // While the agent works, a new message steers the running turn instead of failing.
+        if (agent.isBusy(s.id)) { agent.steer(s.id, text); return { ok: true, steered: true }; }
         s.running = undefined; // a new prompt supersedes an interrupted turn
         const done = agent.prompt(s.id, text);
         done.catch(() => {});
