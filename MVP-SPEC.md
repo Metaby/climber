@@ -189,3 +189,8 @@
 - Messages sent while the agent works steer the running turn instead of stopping it. Tool rows say
   "auto-approved" / "approved by side model"; images are shown in the chat, not inside the
   collapsed tool row.
+- Chats waiting for the user (approval or question) are marked in the VS Code chat list and the
+  device's chat list, with a count on the Climber icon (activity bar) and on the device's logo.
+  Tapping a notification opens exactly that chat. The VS Code list groups chats by day, shows each
+  chat's model and has a search over titles and messages (archive included). Context usage is
+  shown live while the model generates.

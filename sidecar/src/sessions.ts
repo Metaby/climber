@@ -45,6 +45,8 @@ export interface SessionMeta {
   statusIntervalMin?: number;
   /** Host access (per-session opt-in): file tools may leave the workspace, commands get the full environment. */
   hostAccess?: boolean;
+  /** The model of the chat's last turn (label or id). */
+  model?: string;
 }
 
 export interface Session extends SessionMeta {
@@ -126,6 +128,32 @@ export class SessionStore {
       .map(meta);
   }
 
+  /** Chats whose title or text contains the query (case-insensitive), newest first, with a snippet. */
+  search(query: string, roots: string[] | null, limit = 50): (SessionMeta & { snippet: string })[] {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const wanted = roots ? new Set(roots.map((r) => resolve(r).toLowerCase())) : null;
+    const out: (SessionMeta & { snippet: string })[] = [];
+    for (const s of [...this.sessions.values()].sort((a, b) => b.updatedAtMs - a.updatedAtMs)) {
+      if (s.parentId || (wanted && !wanted.has(s.workspaceRoot.toLowerCase()))) continue;
+      let snippet = s.title.toLowerCase().includes(q) ? "" : null as string | null;
+      if (snippet === null) {
+        for (const it of s.items) {
+          if (it.kind !== "user" && it.kind !== "assistant" && it.kind !== "question") continue;
+          const i = it.text.toLowerCase().indexOf(q);
+          if (i < 0) continue;
+          const from = Math.max(0, i - 40);
+          snippet = (from ? "…" : "") + it.text.slice(from, i + q.length + 60).replace(/\s+/g, " ") + (i + q.length + 60 < it.text.length ? "…" : "");
+          break;
+        }
+      }
+      if (snippet === null) continue;
+      out.push({ ...meta(s), snippet });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
   /** Debounced save; call after every change. */
   save(s: Session): void {
     s.updatedAtMs = Date.now();
@@ -159,8 +187,8 @@ export class SessionStore {
 }
 
 export function meta(s: Session): SessionMeta {
-  const { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, hostAccess } = s;
-  return { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, ...(hostAccess ? { hostAccess } : {}) };
+  const { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, hostAccess, model } = s;
+  return { id, parentId, workspaceId, workspaceRoot, title, createdAtMs, updatedAtMs, archived, approvalMode, statusIntervalMin, ...(hostAccess ? { hostAccess } : {}), ...(model ? { model } : {}) };
 }
 
 /** JSON for disk/relay. Screenshots sent to the model are ephemeral (spec): image parts are dropped. */

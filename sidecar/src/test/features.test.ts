@@ -455,6 +455,27 @@ test("context usage is updated while the model is still generating", async () =>
   assert.ok(used.includes(estimate + 5000), `estimate + generated tokens while generating (${used})`);
 });
 
+test("session list: waiting for approval / question, last model; search finds titles and text", async () => {
+  const llm = new FnLlm((_m, n) => n === 0 ? { calls: [{ name: "ask_user", args: { question: "Tabs or spaces?" } }] }
+    : n === 1 ? { calls: [{ name: "run_shell", args: { command: "echo hi" } }] } : { content: "done" });
+  const t = setup(llm, { answer: () => null }); // approvals stay open
+  const q = await t.newSession();
+  await t.prompt(q, "Format the dungeon crawler");
+  const a = await t.newSession();
+  void t.sidecar.handle(t.client, { method: "session/prompt", params: { sessionId: a, text: "run something" } });
+  for (let i = 0; i < 100 && !t.events.some((e) => e.type === "approval"); i++) await new Promise((r) => setTimeout(r, 10));
+  const list = ((await t.sidecar.handle(t.client, { method: "session/list", params: {} })) as any).sessions;
+  const by = (id: string) => list.find((x: any) => x.id === id);
+  assert.equal(by(q).waiting, "question");
+  assert.equal(by(a).waiting, "approval");
+  assert.equal(by(q).model, "fake");
+  const found = ((await t.sidecar.handle(t.client, { method: "session/search", params: { query: "DUNGEON" } })) as any).sessions;
+  assert.deepEqual(found.map((x: any) => x.id), [q]);
+  assert.match(found[0].snippet, /dungeon crawler/);
+  assert.deepEqual(((await t.sidecar.handle(t.client, { method: "session/search", params: { query: "nothing like this" } })) as any).sessions, []);
+  await t.sidecar.handle(t.client, { method: "session/cancel", params: { sessionId: a } });
+});
+
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {
   const t = setup(new FnLlm(() => ({ content: "hi" })));
   const second = mkdtempSync(join(tmpdir(), "climber-fws4-"));

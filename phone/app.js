@@ -11,6 +11,9 @@
   let socket = null;
   let seq = 0;
   let sidecarOnline = false;
+  // Chat named by a tapped notification (?session=… when the app was closed); opened on connect.
+  let openRequested = new URLSearchParams(location.search).get("session");
+  if (openRequested) history.replaceState(null, "", location.pathname + location.hash);
   let relayOk = false;
   const pending = new Map();
   const secret = () => localStorage.getItem("climber.device") || "";
@@ -125,7 +128,8 @@
         ui.event(msg.sessionId, msg.event);
         if (msg.event.type === "approval-done") closeNotifications(msg.event.id);
         if (msg.event.type === "item" && msg.event.item && msg.event.item.kind === "question" && msg.event.item.answer !== undefined) closeNotifications(msg.event.item.id);
-        if (msg.event.type === "meta" || msg.event.type === "turn-end") refreshList();
+        if (msg.event.type === "meta" || msg.event.type === "turn-end" || msg.event.type === "approval" || msg.event.type === "approval-done"
+          || (msg.event.type === "item" && msg.event.item && msg.event.item.kind === "question")) refreshList();
       } else if (msg.type === "sidecar") {
         const was = sidecarOnline;
         sidecarOnline = !!msg.online;
@@ -140,7 +144,9 @@
   }
 
   async function resume() {
-    const want = ui.sessionId || localStorage.getItem("climber.session");
+    // A tapped notification names its chat (?session=…, or a message from the service worker).
+    const fromNote = openRequested; openRequested = null;
+    const want = fromNote || ui.sessionId || localStorage.getItem("climber.session");
     await refreshList();
     if (want) ui.open(want).catch(() => openHistory(want).catch(() => ui.open(null)));
   }
@@ -236,7 +242,8 @@
       }
       list.appendChild(head);
       for (const s of g.items.slice(0, 30)) {
-        list.appendChild(item(s.title, (s.busy ? "● working · " : "") + when(s.updatedAtMs), (s.id === ui.sessionId ? "sel " : "") + (s.busy ? "busy" : ""),
+        const state = s.waiting === "approval" ? "● waiting for approval · " : s.waiting === "question" ? "? question for you · " : s.busy ? "● working · " : "";
+        list.appendChild(item(s.title, state + when(s.updatedAtMs), (s.id === ui.sessionId ? "sel " : "") + (s.waiting ? "waiting" : s.busy ? "busy" : ""),
           () => { closeDrawer(); ui.open(s.id).catch((e) => ui.notice(String(e.message || e), "error")); },
           [["Archive", "", () => archiveChat(s)], ["Delete", "danger", () => deleteChat(s)]]));
       }
@@ -250,6 +257,8 @@
         [["Delete", "danger", () => deleteChat(s)]]));
       list.appendChild(det);
     }
+    const waiting = sessions.filter((s) => s.waiting);
+    ui.setBadge(waiting.length, waiting.map((s) => `${s.title}: ${s.waiting === "approval" ? "waiting for approval" : "question for you"}`).join("; "));
     if (!groups.size) list.appendChild(Object.assign(document.createElement("div"), { className: "ws", textContent: "No sessions yet. Open a workspace in VS Code." }));
     commit();
   }
@@ -280,8 +289,13 @@
   }
 
   navigator.serviceWorker?.addEventListener("message", (e) => {
-    if (e.data && e.data.type === "open-session" && e.data.sessionId) ui.open(e.data.sessionId).catch(() => {});
+    if (e.data && e.data.type === "open-session" && e.data.sessionId) openFromNotification(e.data.sessionId);
   });
+  function openFromNotification(id) {
+    closeDrawer();
+    if (!sidecarOnline) { openRequested = id; return; } // opened once the laptop is connected
+    ui.open(id).catch(() => openHistory(id).catch(() => {}));
+  }
 
   // A pairing link opened in a tab that already shows Climber only changes the hash.
   window.addEventListener("hashchange", () => {

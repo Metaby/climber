@@ -231,29 +231,64 @@ async function openDiff(ap: any): Promise<void> {
 
 // ------------------------------------------------------------------ sessions view
 
+type Group = { group: string; label: string; sessions: any[]; expanded: boolean };
+
+/** Today / Yesterday / Last 7 days / Older, by the chat's last activity. */
+function dayGroup(ms: number): { key: string; label: string } {
+  const start = new Date(); start.setHours(0, 0, 0, 0);
+  const day = 86_400_000;
+  if (ms >= start.getTime()) return { key: "today", label: "Today" };
+  if (ms >= start.getTime() - day) return { key: "yesterday", label: "Yesterday" };
+  if (ms >= start.getTime() - 6 * day) return { key: "week", label: "Last 7 days" };
+  return { key: "older", label: "Older" };
+}
+
+function waitingText(s: any): string {
+  return s.waiting === "approval" ? "waiting for approval" : s.waiting === "question" ? "question for you" : s.busy ? "working" : "";
+}
+
 class SessionsProvider implements vscode.TreeDataProvider<any> {
   private emitter = new vscode.EventEmitter<void>();
   readonly onDidChangeTreeData = this.emitter.event;
   private timer: NodeJS.Timeout | null = null;
+  private groups: Group[] = [];
+  /** Set once the tree view exists: the badge on the Climber icon. */
+  view: vscode.TreeView<any> | null = null;
 
   refresh(): void {
     if (this.timer) return;
-    this.timer = setTimeout(() => { this.timer = null; this.emitter.fire(); }, 300);
+    this.timer = setTimeout(() => { this.timer = null; this.emitter.fire(); void this.updateBadge(); }, 300);
+  }
+
+  private async list(archivedOnly: boolean): Promise<any[]> {
+    if (!client.connected) { try { await client.ensure(); } catch { return []; } }
+    const all = await Promise.all(workspaceRoots().map((root) => client.call<any>("session/list", { workspaceRoot: root, archivedOnly }).catch(() => ({ sessions: [] }))));
+    return all.flatMap((r) => r.sessions).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }
+
+  /** Badge on the activity bar icon: chats waiting for an approval or an answer (also while the view is hidden). */
+  async updateBadge(): Promise<void> {
+    if (!this.view) return;
+    const waiting = (await this.list(false)).filter((x) => x.waiting);
+    this.view.badge = waiting.length
+      ? { value: waiting.length, tooltip: waiting.map((x) => `${x.title}: ${waitingText(x)}`).join("\n") }
+      : undefined;
   }
 
   async getChildren(parent?: any): Promise<any[]> {
-    if (!client.connected) { try { await client.ensure(); } catch { return []; } }
-    const out: any[] = [];
-    const archived = parent?.archivedGroup === true;
-    for (const root of workspaceRoots()) {
-      const r = await client.call<any>("session/list", { workspaceRoot: root, archivedOnly: archived }).catch(() => ({ sessions: [] }));
-      out.push(...r.sessions);
+    if (parent?.archivedGroup) return this.list(true);
+    if (parent?.group) return parent.sessions;
+    const active = await this.list(false);
+    const groups = new Map<string, Group>();
+    for (const x of active) {
+      const g = dayGroup(x.updatedAtMs);
+      if (!groups.has(g.key)) groups.set(g.key, { group: g.key, label: g.label, sessions: [], expanded: g.key !== "older" });
+      groups.get(g.key)!.sessions.push(x);
     }
-    if (!parent) {
-      const arch = await Promise.all(workspaceRoots().map((root) => client.call<any>("session/list", { workspaceRoot: root, archivedOnly: true }).catch(() => ({ sessions: [] }))));
-      const count = arch.reduce((n, r) => n + r.sessions.length, 0);
-      if (count) out.push({ archivedGroup: true, count });
-    }
+    this.groups = [...groups.values()];
+    const out: any[] = [...this.groups];
+    const archived = await this.list(true);
+    if (archived.length) out.push({ archivedGroup: true, count: archived.length });
     return out;
   }
 
@@ -263,15 +298,53 @@ class SessionsProvider implements vscode.TreeDataProvider<any> {
       g.id = "climber-archived"; g.iconPath = new vscode.ThemeIcon("archive");
       return g;
     }
+    if (s.group) {
+      const g = new vscode.TreeItem(s.label, s.expanded ? vscode.TreeItemCollapsibleState.Expanded : vscode.TreeItemCollapsibleState.Collapsed);
+      g.id = `climber-group-${s.group}`;
+      const n = s.sessions.filter((x: any) => x.waiting).length;
+      g.description = n ? `${n} waiting for you` : undefined;
+      return g;
+    }
     const item = new vscode.TreeItem(s.title, vscode.TreeItemCollapsibleState.None);
     item.id = s.id;
     item.contextValue = s.archived ? "archivedSession" : "session";
-    item.description = (s.busy ? "working · " : "") + new Date(s.updatedAtMs).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
-    item.tooltip = `${s.title}\n${s.id}\n${s.workspaceRoot}`;
-    item.iconPath = new vscode.ThemeIcon(s.busy ? "loading~spin" : s.archived ? "archive" : "comment-discussion");
+    const when = new Date(s.updatedAtMs);
+    const time = dayGroup(s.updatedAtMs).key === "today" || dayGroup(s.updatedAtMs).key === "yesterday"
+      ? when.toLocaleTimeString([], { timeStyle: "short" }) : when.toLocaleDateString([], { dateStyle: "short" });
+    item.description = [waitingText(s), s.model, time].filter(Boolean).join(" · ");
+    item.tooltip = new vscode.MarkdownString([`**${s.title}**`, waitingText(s) && `_${waitingText(s)}_`, s.model && `Model: ${s.model}`, `\`${s.id}\``, s.workspaceRoot, s.snippet && `> ${s.snippet}`].filter(Boolean).join("\n\n"));
+    item.iconPath = s.waiting === "approval" ? new vscode.ThemeIcon("bell-dot", new vscode.ThemeColor("charts.yellow"))
+      : s.waiting === "question" ? new vscode.ThemeIcon("question", new vscode.ThemeColor("charts.blue"))
+      : new vscode.ThemeIcon(s.busy ? "loading~spin" : s.archived ? "archive" : "comment-discussion");
     item.command = { command: "climber.openChat", title: "Open", arguments: [s.id] };
     return item;
   }
+}
+
+/** Search all chats of the open folders (titles and text, archive included) and open the one picked. */
+async function searchChats(): Promise<void> {
+  const qp = vscode.window.createQuickPick<vscode.QuickPickItem & { id?: string }>();
+  qp.placeholder = "Search chats: titles and messages (archived chats included)";
+  qp.matchOnDescription = true; qp.matchOnDetail = true;
+  let seq = 0;
+  const show = async (query: string) => {
+    const mine = ++seq;
+    if (!query.trim()) { qp.items = []; return; }
+    qp.busy = true;
+    const r = await client.call<any>("session/search", { query, workspaceRoots: workspaceRoots() }).catch(() => ({ sessions: [] }));
+    if (mine !== seq) return;
+    qp.busy = false;
+    qp.items = r.sessions.map((x: any) => ({
+      id: x.id, label: `$(${x.archived ? "archive" : "comment-discussion"}) ${x.title}`,
+      description: [waitingText(x), new Date(x.updatedAtMs).toLocaleDateString([], { dateStyle: "short" })].filter(Boolean).join(" · "),
+      detail: x.snippet || undefined, alwaysShow: true,
+    }));
+  };
+  let t: NodeJS.Timeout | null = null;
+  qp.onDidChangeValue((v) => { if (t) clearTimeout(t); t = setTimeout(() => void show(v), 200); });
+  qp.onDidAccept(() => { const id = qp.selectedItems[0]?.id; qp.hide(); if (id) void vscode.commands.executeCommand("climber.openChat", id); });
+  qp.onDidHide(() => qp.dispose());
+  qp.show();
 }
 
 // ------------------------------------------------------------------ misc
@@ -371,7 +444,8 @@ export function activate(context: vscode.ExtensionContext): void {
 
   client.onEvent = (sessionId, ev) => {
     for (const p of ChatPanel.panels) if (p.sessionId === sessionId) p.post({ type: "event", sessionId, event: ev });
-    if (ev.type === "meta" || ev.type === "turn-end" || (ev.type === "status" && !ev.status?.busy)) sessionsView.refresh();
+    if (ev.type === "meta" || ev.type === "turn-end" || ev.type === "approval" || ev.type === "approval-done" || (ev.type === "item" && ev.item?.kind === "question")
+      || (ev.type === "status" && !ev.status?.busy)) sessionsView.refresh();
     if (ev.type === "approval") notifyApproval(sessionId, ev.approval);
     if (ev.type === "item" && ev.item?.kind === "question" && ev.item.answer === undefined) notifyQuestion(sessionId, ev.item);
     if (ev.type === "approval-done" && reviews.delete(ev.id)) lensEmitter.fire();
@@ -405,6 +479,7 @@ export function activate(context: vscode.ExtensionContext): void {
   };
 
   const tree = vscode.window.createTreeView("climber.sessions", { treeDataProvider: sessionsView });
+  sessionsView.view = tree;
   tree.onDidChangeVisibility((e) => {
     if (e.visible) { sessionsView.refresh(); if (ChatPanel.panels.size === 0) ChatPanel.create(null); }
   });
@@ -462,6 +537,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("climber.newChat", () => ChatPanel.create(null)),
     vscode.commands.registerCommand("climber.openChat", (sessionId?: string) => ChatPanel.create(typeof sessionId === "string" ? sessionId : null)),
     vscode.commands.registerCommand("climber.refreshSessions", () => sessionsView.refresh()),
+    vscode.commands.registerCommand("climber.searchSessions", () => searchChats()),
     vscode.commands.registerCommand("climber.archiveSession", async (s: any) => {
       if (!s?.id) return;
       await client.call("session/archive", { sessionId: s.id }).catch(() => {});

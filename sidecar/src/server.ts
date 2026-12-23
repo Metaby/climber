@@ -230,6 +230,12 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
     }
   }
 
+  /** Whether a chat waits for the user: an approval (also of its subagents) or a question. */
+  function waiting(id: string): { waiting?: "approval" | "question" } {
+    if (agent.pendingApprovals(id).length) return { waiting: "approval" };
+    return store.get(id)?.pendingQuestion ? { waiting: "question" } : {};
+  }
+
   async function handle(client: Client, req: RpcRequest): Promise<unknown> {
     const p = req.params ?? {};
     switch (req.method) {
@@ -293,7 +299,11 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
 
       case "session/list": {
         const list = store.list({ workspaceRoot: p.workspaceRoot, includeArchived: Boolean(p.includeArchived), archivedOnly: Boolean(p.archivedOnly) });
-        return { sessions: list.map((m) => ({ ...m, busy: agent.isBusy(m.id), open: isOpen(m.workspaceRoot) })) };
+        return { sessions: list.map((m) => ({ ...m, busy: agent.isBusy(m.id), open: isOpen(m.workspaceRoot), ...waiting(m.id) })) };
+      }
+      case "session/search": {
+        const roots = Array.isArray(p.workspaceRoots) ? p.workspaceRoots.map(String) : null;
+        return { sessions: store.search(String(p.query ?? ""), roots).map((m) => ({ ...m, busy: agent.isBusy(m.id), ...waiting(m.id) })) };
       }
       case "session/new": {
         const root = String(p.workspaceRoot ?? "");

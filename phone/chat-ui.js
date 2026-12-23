@@ -138,6 +138,7 @@
     // Logo + title form one tap target that opens the sessions (drawer on the device, sidebar in VS Code).
     const brand = h("button", "c-brand"); brand.title = "Sessions";
     const logo = h("span", "c-logo"); logo.innerHTML = LOGO;
+    const badge = h("span", "c-badge"); badge.hidden = true; logo.appendChild(badge);
     const title = h("span", "c-title", "Climber");
     brand.append(logo, title);
     const mode = h("button", "c-chip", "manual"); mode.title = "Approval mode: click to switch between manual and auto";
@@ -921,7 +922,9 @@
       document.body.appendChild(ov);
     }
 
-    const api = { open, openSnapshot, event, setConnection, setHunks, notice: localNotice, focus: () => input.focus(), get sessionId() { return st.sessionId; }, get meta() { return st.meta; }, get readOnly() { return st.readOnly; }, sheet };
+    /** Number on the logo: chats waiting for the user (approval or question); 0 hides it. */
+    function setBadge(n, tip) { badge.hidden = !n; badge.textContent = n > 9 ? "9+" : String(n || ""); brand.title = n ? `Sessions: ${tip || n + " waiting for you"}` : "Sessions"; }
+    const api = { open, openSnapshot, event, setConnection, setHunks, setBadge, notice: localNotice, focus: () => input.focus(), get sessionId() { return st.sessionId; }, get meta() { return st.meta; }, get readOnly() { return st.readOnly; }, sheet };
     return api;
   }
 

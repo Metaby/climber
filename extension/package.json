@@ -70,6 +70,11 @@
         "icon": "$(refresh)"
       },
       {
+        "command": "climber.searchSessions",
+        "title": "Climber: Search Chats",
+        "icon": "$(search)"
+      },
+      {
         "command": "climber.archiveSession",
         "title": "Archive Session",
         "icon": "$(archive)"
@@ -153,9 +158,14 @@
           "group": "navigation@1"
         },
         {
-          "command": "climber.refreshSessions",
+          "command": "climber.searchSessions",
           "when": "view == climber.sessions",
           "group": "navigation@2"
+        },
+        {
+          "command": "climber.refreshSessions",
+          "when": "view == climber.sessions",
+          "group": "navigation@3"
         },
         {
           "command": "climber.pairPhone",

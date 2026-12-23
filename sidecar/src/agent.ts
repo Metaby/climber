@@ -374,6 +374,7 @@ export class Agent {
     this.lastModel = { id: llm.info.label ?? llm.info.id, contextSize: llm.info.contextSize, vision: llm.info.vision, compactionPct: llm.info.compactionPct, maxParallelSubagents: llm.info.maxParallelSubagents };
     run.status.model = llm.info.id;
     run.status.ctx = this.ctx(s.contextTokens);
+    if (kind !== "subagent") s.model = llm.info.label ?? llm.info.id;
 
     const mcp = await this.mcpTools(llm.info.name ?? llm.info.id);
     const host: ToolHost = {

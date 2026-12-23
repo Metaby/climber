@@ -60,8 +60,14 @@ self.addEventListener("push", (e) => {
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
   const sid = e.notification.data && e.notification.data.sessionId;
-  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((cs) => {
-    if (cs[0]) { if (sid) cs[0].postMessage({ type: "open-session", sessionId: sid }); return cs[0].focus(); }
-    return self.clients.openWindow(".");
+  // Open exactly that chat: switch the open app to it, or start the app with it.
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(async (cs) => {
+    const c = cs[0];
+    if (c) {
+      const focused = await c.focus().catch(() => c);
+      if (sid) (focused || c).postMessage({ type: "open-session", sessionId: sid });
+      return;
+    }
+    return self.clients.openWindow(sid ? "./?session=" + encodeURIComponent(sid) : ".");
   }));
 });
