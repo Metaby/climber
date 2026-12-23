@@ -152,7 +152,8 @@
     const composer = h("div", "c-composer");
     const input = h("textarea", "c-input"); input.rows = 1; input.placeholder = "Message Climber…  (/ for commands)";
     const send = h("button", "c-send", "Send");
-    composer.append(input, send);
+    const suggest = h("div", "c-suggest"); suggest.setAttribute("role", "listbox"); suggest.hidden = true;
+    composer.append(suggest, input, send);
     const hint = h("button", "c-hint");
     hint.title = "Show all commands";
     hint.append(h("span", "k", "/"), h("span", null, COMMANDS.map((c) => c.name).join(" · ")));
@@ -765,6 +766,49 @@
 
     function autosize() { input.style.height = "auto"; input.style.height = Math.min(200, input.scrollHeight) + "px"; }
     input.addEventListener("input", autosize);
+
+    // Slash suggestions: typing "/" lists the matching commands above the input, each with its explanation.
+    let sugList = [], sugSel = 0;
+    function hideSuggest() { suggest.hidden = true; suggest.textContent = ""; sugList = []; }
+    function pickCommand(c) {
+      hideSuggest();
+      if (c.arg) { input.value = c.name + " "; autosize(); input.focus(); return; }
+      input.value = ""; autosize();
+      slash(c.name).catch((e) => localNotice(String(e.message || e), "error"));
+    }
+    function updateSuggest() {
+      const v = input.value;
+      if (st.readOnly || !/^\/\S*$/.test(v)) { hideSuggest(); return; }
+      const q = v.toLowerCase();
+      const starts = COMMANDS.filter((c) => c.name.startsWith(q));
+      const list = starts.length ? starts : COMMANDS.filter((c) => c.name.includes(q.slice(1)));
+      if (!list.length) { hideSuggest(); return; }
+      sugList = list; sugSel = Math.min(sugSel, list.length - 1);
+      suggest.textContent = "";
+      list.forEach((c, i) => {
+        const row = h("div", "row" + (i === sugSel ? " sel" : "")); row.setAttribute("role", "option");
+        row.append(h("span", "name", c.name + (c.arg ? " " + c.arg : "")), h("span", "desc", c.desc));
+        row.onpointerdown = (e) => e.preventDefault(); // keep the keyboard open
+        row.onclick = () => pickCommand(c);
+        suggest.appendChild(row);
+      });
+      suggest.hidden = false;
+      const sel = suggest.children[sugSel]; if (sel) sel.scrollIntoView({ block: "nearest" });
+    }
+    input.addEventListener("input", () => { sugSel = 0; updateSuggest(); });
+    input.addEventListener("blur", () => setTimeout(hideSuggest, 150));
+    input.addEventListener("keydown", (e) => {
+      if (suggest.hidden || !sugList.length) return;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault(); e.stopImmediatePropagation();
+        sugSel = (sugSel + (e.key === "ArrowDown" ? 1 : sugList.length - 1)) % sugList.length; updateSuggest();
+      } else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.isComposing)) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        pickCommand(sugList[sugSel]);
+      } else if (e.key === "Escape") {
+        e.preventDefault(); e.stopImmediatePropagation(); hideSuggest();
+      }
+    });
     input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing && !(host.kind === "phone" && window.matchMedia("(pointer: coarse)").matches)) { e.preventDefault(); submit(); }
       if (e.key === "Escape" && st.busy && st.sessionId) host.rpc("session/cancel", { sessionId: st.sessionId });
