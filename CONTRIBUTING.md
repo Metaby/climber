@@ -30,6 +30,8 @@ The whole repository has one version ([SemVer](https://semver.org/); before 1.0 
 may change behaviour or the protocol). `npm test` checks that every place holding it agrees;
 never edit the numbers by hand.
 
+- Choosing the step: `patch` for fixes only; `minor` for new features, changed behaviour or a new
+  protocol number; `major` for 1.0 and, after it, for breaking changes.
 - Pushes to `main` are not releases. A release is a tag `vX.Y.Z`, made by
   `node scripts/release.mjs <patch|minor|major>` on a clean `main`: it raises the version
   everywhere, adds a `CHANGELOG.md` section from the commit subjects since the last tag (try
