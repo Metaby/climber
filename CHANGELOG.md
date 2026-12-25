@@ -3,6 +3,14 @@
 All notable changes to Climber. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0 a minor version may change behaviour or the protocol.
 
+## [0.5.1] - 2026-12-25
+
+- Dates and times in the system's format (17:54, not 05:54 PM)
+- Versioning: every change raises the version (release.mjs next patch|minor); npm test enforces it
+- History copy on the relay as rows: only changes are sent, pictures once; framed link
+- Recover from failed model requests, a loop check instead of 80 rounds, BELAY.md migration outside the chat
+- /config-local and /config-relay: edit Climber's config files from Climber
+
 ## [0.4.0] - 2026-12-24
 
 - Status view: no pulse in the sidebar; right-click to dismiss entries
