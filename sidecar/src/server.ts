@@ -19,6 +19,7 @@ import { hookLabel, HOOK_EVENTS, normalizeHooks } from "./hooks.js";
 import { MIN_PROTOCOL, PROTOCOL } from "./protocol.js";
 import { CONFIG_FILE } from "./config.js";
 import { ConfigAccess, configWhich } from "./configEdit.js";
+import { BelayMigration } from "./belay.js";
 
 export interface RpcRequest { id?: number | string; method: string; params?: Record<string, any>; }
 
@@ -58,7 +59,11 @@ export interface SidecarOptions {
   /** "hooks" from the personal config. */
   hooks?: unknown;
   maxParallelSubagents?: number;
+  /** Config "maxToolRounds": a fixed limit of rounds per turn (unset or 0: none, the loop check decides). */
+  maxToolRounds?: number;
   retryBaseMs?: number;
+  /** Pauses before a failed turn is tried again (tests: short). */
+  recoverDelaysMs?: number[];
   /** Called when the last VS Code window has gone (spec: sidecar exits after pausing). */
   onIdle?: () => void;
   /**
@@ -225,7 +230,9 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
     isWorkspaceOpen: isOpen,
     sideModel: opts.sideModel, compactionPct: opts.compactionPct,
     maxParallelSubagents: opts.maxParallelSubagents, retryBaseMs: opts.retryBaseMs,
+    maxToolRounds: opts.maxToolRounds, recoverDelaysMs: opts.recoverDelaysMs,
   });
+  const belay = new BelayMigration({ file: join(opts.dataDir, "belay.json"), getLlm: () => getLlm(), retryBaseMs: opts.retryBaseMs, userHome: homedir() });
 
   agent.recoverBackground();
 
@@ -387,6 +394,35 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         done.catch(() => {});
         if (p.wait) return { text: await done };
         return { ok: true };
+      }
+      case "session/resume": {
+        // The Resume button of a stopped turn: it goes on as it stands, without a new message.
+        const s = requireSession(p.sessionId);
+        requireOpenForRemote(client, s.workspaceRoot);
+        if (s.archived) throw new Error("this session is archived; restore it from VS Code first");
+        if (agent.isBusy(s.id)) return { ok: true, busy: true };
+        if (client.subs !== "all") client.subs.add(s.id);
+        s.running = undefined;
+        const done = agent.resume(s.id);
+        done.catch(() => {});
+        if (p.wait) return { text: await done };
+        return { ok: true };
+      }
+      // BELAY.md from other tools' instruction files: asked once per workspace, written outside any chat.
+      case "belay/offer": return belay.offer(requireSession(p.sessionId).workspaceRoot, p.force === true);
+      case "belay/decline": belay.decline(requireSession(p.sessionId).workspaceRoot); return { ok: true };
+      case "belay/draft": {
+        const s = requireSession(p.sessionId);
+        if (p.cancel === true) { belay.drop(s.workspaceRoot); return { state: "none", files: [] }; }
+        requireOpenForRemote(client, s.workspaceRoot);
+        return p.start === true ? belay.draft(s.workspaceRoot) : belay.state(s.workspaceRoot);
+      }
+      case "belay/save": {
+        const s = requireSession(p.sessionId);
+        requireOpenForRemote(client, s.workspaceRoot);
+        const r = belay.save(s.workspaceRoot, String(p.text ?? ""));
+        if (relay) void relay.audit("belay-created", `${s.workspaceRoot} (by ${client.kind === "relay" ? "device" : client.kind})`).catch(() => {});
+        return r;
       }
       case "session/cancel": {
         const s = store.get(String(p.sessionId));

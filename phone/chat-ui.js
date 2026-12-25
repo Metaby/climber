@@ -328,7 +328,21 @@
         }
         return u;
       }
-      if (it.kind === "notice") return h("div", "c-notice " + (it.level || ""), it.text);
+      if (it.kind === "notice") {
+        const n = h("div", "c-notice " + (it.level || ""), it.text);
+        // A stopped turn (an error, a possible loop): go on where it stopped, without a new message.
+        if (it.action === "resume" && !st.readOnly) {
+          const b = h("button", "c-notice-act", "Resume");
+          b.title = "Go on where the agent stopped (no new message)";
+          b.onclick = async () => {
+            b.disabled = true;
+            try { await host.rpc("session/resume", { sessionId: st.sessionId }); }
+            catch (e) { b.disabled = false; localNotice(String(e.message || e), "error"); }
+          };
+          n.appendChild(b);
+        }
+        return n;
+      }
       if (it.kind === "assistant") { const d = stamp(h("div", "c-assistant"), it.at); d.appendChild(markdown(it.text)); return d; }
       if (it.kind === "thinking") {
         const row = h("div", "c-row thinking");
@@ -560,6 +574,84 @@
       void refreshThinking();
       scroll(true);
       host.persist && host.persist({ sessionId });
+      if (r.session && !r.session.archived) void belayCheck(sessionId, r.session.workspaceRoot);
+    }
+
+    // ---- BELAY.md from other tools' instruction files (AGENTS.md, CLAUDE.md, …): the sidecar decides
+    // whether to ask (once per workspace; a decline holds until those files change); asked at most once
+    // per workspace while this view is open. The proposal is written outside any chat.
+    const belayAsked = new Set();
+    async function belayCheck(sid, root) {
+      if (!root || belayAsked.has(root)) return;
+      belayAsked.add(root);
+      const o = await host.rpc("belay/offer", { sessionId: sid }).catch(() => null); // an older sidecar: no offer
+      if (!o || !o.offer || sid !== st.sessionId) return;
+      if (host.belayOffer) host.belayOffer(sid, o.files, false); else belayAsk(sid, o.files);
+    }
+    const listOf = (files) => files.join(", ");
+    const them = (files) => files.length > 1 ? "them" : "it";
+
+    function belayAsk(sid, files) {
+      const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet c-ask");
+      sh.append(h("h3", null, "Project instructions"),
+        h("p", null, `This project has ${listOf(files)}. Climber reads ${them(files)} while there is no BELAY.md.`),
+        h("p", null, `Write a BELAY.md from ${them(files)}? The model writes a proposal outside your chats; you check and edit it before anything is saved, and ${listOf(files)} ${files.length > 1 ? "stay" : "stays"}.`));
+      const btns = h("div", "btns");
+      const later = h("button", "c-btn", "Not now"), go = h("button", "c-btn primary", "Migrate");
+      let answered = false;
+      const decline = () => { if (answered) return; answered = true; ov.remove(); void host.rpc("belay/decline", { sessionId: sid }).catch(() => {}); };
+      later.onclick = decline;
+      go.onclick = () => { answered = true; ov.remove(); void belayEditor(sid, files); };
+      ov.onclick = (e) => { if (e.target === ov) decline(); };
+      btns.append(later, go); sh.appendChild(btns); ov.appendChild(sh);
+      document.body.appendChild(ov);
+    }
+
+    /** The proposal: written by the model (polled), then checked and edited here; Save writes BELAY.md. */
+    async function belayEditor(sid, files) {
+      const ov = h("div", "c-overlay c-config-ov"); const sh = h("div", "c-sheet c-config c-belay");
+      const head = h("h3", null, "BELAY.md (proposal)");
+      head.appendChild(h("span", "path", "from " + listOf(files)));
+      const area = h("textarea");
+      area.spellcheck = false; area.disabled = true;
+      area.placeholder = `Writing BELAY.md from ${listOf(files)}…`;
+      const msg = h("div", "c-config-msg", `Writing BELAY.md from ${listOf(files)}… This takes a moment; your chats go on meanwhile.`);
+      const say = (text, kind) => { msg.textContent = text; msg.className = "c-config-msg" + (kind ? " " + kind : ""); };
+      const btns = h("div", "btns");
+      const discard = h("button", "c-btn", "Cancel"), save = h("button", "c-btn primary", "Save BELAY.md");
+      save.disabled = true;
+      let closed = false;
+      // Cancel or Discard: no BELAY.md, and no more asking until the files change (/belay offers it again).
+      discard.onclick = () => { closed = true; ov.remove(); void host.rpc("belay/decline", { sessionId: sid }).catch(() => {}); };
+      const doSave = async () => {
+        if (save.disabled) return;
+        save.disabled = true; say("Saving…", "");
+        try {
+          await host.rpc("belay/save", { sessionId: sid, text: area.value });
+          closed = true; ov.remove();
+          localNotice(`BELAY.md saved. Climber uses it from now on instead of ${listOf(files)}.`);
+        } catch (e) { say(String(e.message || e), "error"); save.disabled = false; }
+      };
+      save.onclick = doSave;
+      area.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); void doSave(); }
+        else if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); area.setRangeText("  ", area.selectionStart, area.selectionEnd, "end"); }
+      });
+      btns.append(h("span", "grow"), discard, save);
+      sh.append(head, area, msg, btns); ov.appendChild(sh);
+      document.body.appendChild(ov);
+      try {
+        let d = await host.rpc("belay/draft", { sessionId: sid, start: true });
+        while (d.state === "running" && !closed) {
+          await new Promise((r) => setTimeout(r, 2000));
+          d = await host.rpc("belay/draft", { sessionId: sid });
+        }
+        if (closed) return;
+        if (d.state !== "done") throw new Error(d.error || "the proposal is gone");
+        area.value = d.text; area.disabled = false; save.disabled = false; discard.textContent = "Discard";
+        say(`Check and edit the proposal. Save writes BELAY.md at the project root; ${listOf(files)} ${files.length > 1 ? "stay" : "stays"}.`, "");
+        area.focus();
+      } catch (e) { if (!closed) say(`No proposal: ${e.message || e}. Close it and try again later with /belay.`, "error"); }
     }
 
     function event(sessionId, ev) {
@@ -940,12 +1032,14 @@
     }
     hint.onclick = () => commandPalette();
 
-    function sheet(titleText, content, editable, onSave) {
+    function sheet(titleText, content, editable, onSave, extra) {
       const ov = h("div", "c-overlay"); const sh = h("div", "c-sheet");
       sh.appendChild(h("h3", null, titleText));
       const area = editable ? h("textarea") : h("pre", null, content);
       if (editable) area.value = content;
       const btns = h("div", "btns");
+      // One more action next to Close (it closes the sheet first).
+      if (extra) { const b = h("button", "c-btn", extra.label); b.onclick = () => { ov.remove(); extra.onClick(); }; btns.appendChild(b); }
       const close = h("button", "c-btn", editable ? "Cancel" : "Close"); close.onclick = () => ov.remove();
       btns.appendChild(close);
       if (editable) { const save = h("button", "c-btn primary", "Save"); save.onclick = async () => { await onSave(area.value); ov.remove(); }; btns.appendChild(save); }
@@ -1066,8 +1160,10 @@
         case "/belay": {
           if (!need()) return;
           const r = await host.rpc("session/context", { sessionId: sid });
-          sheet(`Loaded context: ${r.files.length ? r.files.join(", ") : "no BELAY.md / .climber files"}`, r.systemPrompt, false);
-          if (host.onLegacy && r.legacyFiles && r.legacyFiles.length) host.onLegacy(r.legacyFiles, true);
+          // Instruction files of other tools and no BELAY.md: offer the migration again (also after a decline).
+          const o = await host.rpc("belay/offer", { sessionId: sid, force: true }).catch(() => null);
+          const extra = o && o.offer ? { label: "Create BELAY.md…", onClick: () => host.belayOffer ? host.belayOffer(sid, o.files, true) : belayEditor(sid, o.files) } : null;
+          sheet(`Loaded context: ${r.files.length ? r.files.join(", ") : "no BELAY.md / .climber files"}`, r.systemPrompt, false, null, extra);
           return;
         }
         case "/status": {

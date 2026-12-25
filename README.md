@@ -15,7 +15,11 @@ VS Code ──pipe── sidecar (laptop) ──dials out──▶ relay (your m
 - **Agent**: native tool calling with streaming; reads, searches, edits (diff review per change,
   Undo), runs shell commands, uses MCP tools, asks you questions (answer buttons, push), spawns
   subagents, sets timers/watchers, keeps a status panel, looks at screenshots (vision models).
-  Context files: `BELAY.md` and `.climber/*.md`; skills in `.climber/skills/<name>/SKILL.md`.
+  A network drop is waited out and a failed turn tried again (then Resume); there is no fixed limit
+  of rounds: a loop check, with the side model as judge, stops an agent that goes round in circles.
+  Context files: `BELAY.md` and `.climber/*.md` (without `BELAY.md`, other tools' `AGENTS.md`,
+  `CLAUDE.md`, `GEMINI.md` or `.cursorrules`; Climber offers once to write a `BELAY.md` from them);
+  skills in `.climber/skills/<name>/SKILL.md`.
 - **Approvals**: manual by default; per session "auto" (edits apply, commands go to the side model,
   anything unclear asks; git commit/push always ask). Each approval is bound to its exact content,
   single-use, expires after 5 minutes; the first answer from VS Code or a device wins.
@@ -52,6 +56,7 @@ Run **Climber: Open Config** in VS Code; it creates the file from [`config.examp
 | `apiKey` | Bearer key for those endpoints |
 | `sideModel` | Small model for titles and auto approval (`false` = off; with a relay, the relay's is used) |
 | `compactionThreshold`, `maxParallelSubagents` | Defaults (a relay can set them per model) |
+| `maxToolRounds` | Unset: no fixed limit of rounds per turn (the loop check stops a stuck agent); a number sets one |
 | `shell` | `auto`, `bash`, `powershell`, `sh` or a path |
 | `hooks` | Your own commands at fixed moments (see Hooks); none by default |
 | `runWithoutVsCode` | Default `false`: the sidecar pauses running turns and exits 20 s after the last VS Code window closes. `true`: it keeps running, and the device can use every folder VS Code has opened before |

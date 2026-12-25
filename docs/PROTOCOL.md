@@ -67,6 +67,7 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `session/close` | `sessionId` | unsubscribes |
 | `session/prompt` | `sessionId, text, wait?` | starts a turn (`wait`: resolves with the final text) |
 | `session/cancel` | `sessionId` | stops the turn and its subagents |
+| `session/resume` | `sessionId, wait?` | a stopped turn goes on as it stands, without a new message (the Resume of a notice with `action: "resume"`) |
 | `session/status` | `sessionId` | |
 | `session/setMode` | `sessionId, mode: "manual" \| "auto" \| "all"` | clients confirm before `auto` and `all` |
 | `session/setHostAccess` | `sessionId, on` | clients confirm before turning it on |
@@ -80,6 +81,10 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `session/delete` | `sessionId` | removes it locally and from the relay mirror |
 | `session/compact` | `sessionId` | |
 | `session/context` | `sessionId` | system prompt and loaded files (`/belay`) |
+| `belay/offer` | `sessionId, force?` | `{offer, files, hasBelay, draft}`: `offer` when the workspace has other tools' instruction files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursorrules`), no `BELAY.md`, and no decline since those files last changed; `force` (`/belay`) ignores the decline |
+| `belay/decline` | `sessionId` | no more offers until those files change |
+| `belay/draft` | `sessionId, start?, cancel?` | the proposed `BELAY.md`, written by the model in one request outside any chat: `{state: "none" \| "running" \| "done" \| "error", files, text?, error?}`; `start` begins it (once), without it the state is polled |
+| `belay/save` | `sessionId, text` | writes `BELAY.md` at the workspace root, never over an existing one; `{path}` |
 | `session/watchers`, `watcher/cancel` | `sessionId` / `id` | |
 | `approval/respond` | `id, approved, contentHash?, hunks?` | first answer wins; `hunks`: which changes of an edit to apply |
 | `edit/undo` | `sessionId, itemId` | restore a file from the snapshot taken before that write |
@@ -107,7 +112,8 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `turn-end` | `text, ok` | |
 | `reset` | | the transcript was shortened (rewind): call `session/open` again |
 
-Transcript items (`kind`): `user`, `assistant`, `thinking`, `notice` (`level`), `question`
+Transcript items (`kind`): `user`, `assistant`, `thinking`, `notice` (`level`; `action: "resume"`
+while the turn it ends can be resumed: after an error, a loop stop or `maxToolRounds`), `question`
 (`text, options?, answer?`: the agent's `ask_user`; the next user message answers it) and `tool`
 (`name, title, status, summary, detail?, command?, path?, diff?, image?, subagent?, undo?, undone?`).
 

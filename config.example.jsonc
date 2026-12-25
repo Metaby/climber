@@ -20,6 +20,8 @@
   "compactionThreshold": 80,
   // Subagents running at the same time (a relay can set it per model).
   "maxParallelSubagents": 2,
+  // A fixed limit of tool rounds per turn; unset: none (a loop check stops an agent that is stuck).
+  // "maxToolRounds": 200,
   // run_shell: "auto" (Git Bash on Windows if installed, else PowerShell; sh elsewhere), "bash", "powershell", "sh" or a path.
   "shell": "auto",
 

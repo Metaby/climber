@@ -230,3 +230,20 @@
   MCP servers), but only once no chat is working. The agent reads both with secret values masked
   and proposes edits as a diff that a human approves every time, also in allow-all mode; it cannot
   change masked values.
+- Recovery instead of typing "continue": every model call (also compaction, titles and the side
+  model's checks) waits out a network drop and goes on. A turn that still fails is tried again
+  after 5, 15 and 30 s (compacting first if the request was too long; a wrong key, model or URL is
+  not retried); after that its notice offers Resume, which goes on where the turn stopped without a
+  new message.
+- No fixed limit of tool rounds (`maxToolRounds` can still set one). A loop check watches the
+  turn: the same call with the same arguments a third time without an edit in between, the same
+  error three times in a row, or 40 rounds without an edit ask the side model whether the agent is
+  stuck. It stops the turn only when the side model says so (or, without a side model, in the first
+  two cases); the notice gives the reason and offers Resume.
+- `BELAY.md` migration (G10): asked once per workspace, when Climber first opens a chat there, in
+  VS Code and on devices alike (the answer is kept by the sidecar); "Not now" or closing the
+  question holds until the other tools' files change; `/belay` offers it again. Migrate is not a
+  chat message: the model writes a proposal in one request outside any chat, the user checks and
+  edits it (an editor tab in VS Code, an editor on the device) and saves it as `BELAY.md`; the
+  original files stay. Until then Climber reads `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and
+  `.cursorrules` itself, and not once `BELAY.md` exists.

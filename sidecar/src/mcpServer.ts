@@ -35,6 +35,7 @@ async function main(): Promise<void> {
     dataDir, version: VERSION, build: "mcp",
     getLlm: access.getLlm, sideModel: access.sideModel, models: access.models, relay,
     compactionPct: cfg.compactionThreshold, hooks: cfg.hooks, maxParallelSubagents: cfg.maxParallelSubagents,
+    maxToolRounds: cfg.maxToolRounds,
   });
   const approveAll = process.env.CLIMBER_MCP_APPROVAL === "allow";
   const logs = new Map<string, string[]>();

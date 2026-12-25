@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { withRetry } from "./retry.js";
 
 export function hashContent(content: string): string {
   return createHash("sha256").update(content).digest("hex");
@@ -23,9 +24,11 @@ export async function assessCommand(
   model = "",
   headers: Record<string, string> = {},
   context: { workspaceRoot?: string; shell?: string } = {},
+  retryBaseMs = 1000,
 ): Promise<AutoVerdict> {
   try {
-    const res = await fetchFn(endpoint, {
+    // A short network drop is retried twice before the command goes to the user.
+    const res = await withRetry(() => fetchFn(endpoint, {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },
       body: JSON.stringify({
@@ -37,7 +40,7 @@ export async function assessCommand(
         temperature: 0,
       }),
       signal: AbortSignal.timeout(timeoutMs),
-    });
+    }), { attempts: 3, baseMs: retryBaseMs });
     if (!res.ok) return "unclear";
     const body = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const verdict = (body.choices?.[0]?.message?.content ?? "").trim().toLowerCase().replace(/[^a-z]/g, "");

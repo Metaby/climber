@@ -11,7 +11,8 @@ export type TranscriptItem =
   | { id: string; kind: "user"; text: string; at: number; rewind?: boolean }
   | { id: string; kind: "assistant"; text: string; at: number }
   | { id: string; kind: "thinking"; text: string; at: number }
-  | { id: string; kind: "notice"; text: string; at: number; level?: "info" | "warn" | "error" }
+  /** `action: "resume"`: the turn stopped (an error, a possible loop) and the chat offers to resume it. */
+  | { id: string; kind: "notice"; text: string; at: number; level?: "info" | "warn" | "error"; action?: "resume" }
   /** ask_user: a question with optional answer choices; `answer` once the user replied. */
   | { id: string; kind: "question"; text: string; options?: string[]; at: number; answer?: string }
   | {

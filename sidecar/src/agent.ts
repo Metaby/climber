@@ -14,11 +14,13 @@ import type { RelayClient } from "./relayClient.js";
 import { hash, type Snapshot, type Snapshots } from "./snapshots.js";
 import { configLabel, configWhich, editConfigText, maskSecrets, MASK, type ConfigAccess } from "./configEdit.js";
 import { lineDiff } from "./diff.js";
+import { isTransient, sleep, withRetry } from "./retry.js";
+import { judgeLoop, LoopCheck, type LoopSign } from "./loops.js";
 import { clipOutput, hookLabel, hooksFor, matchesFile, runHook, type Hook, type HookEvent, type HookResult, type HookSet } from "./hooks.js";
 
 export interface SessionStatus {
   busy: boolean;
-  phase: "idle" | "thinking" | "writing" | "tool" | "approval" | "compacting" | "waiting";
+  phase: "idle" | "thinking" | "writing" | "tool" | "approval" | "compacting" | "waiting" | "checking";
   line: string;
   ctx: { used: number; size: number; pct: number; threshold: number };
   tokPerSec: number | null;
@@ -48,7 +50,10 @@ export interface AgentDeps {
   /** Side model (titles, auto approval), resolved per use: through the relay or direct. */
   sideModel?: () => Promise<SideModel | null>;
   compactionPct?: number;
+  /** A fixed limit of model rounds per turn (unset or 0: none; the loop check stops a stuck agent). */
   maxToolRounds?: number;
+  /** Pauses before trying a failed turn again (default 5 s, 15 s, 30 s). */
+  recoverDelaysMs?: number[];
   /** Workstation relay: MCP tools and the audit log. */
   relay?: RelayClient | null;
   watchers?: Watchers;
@@ -90,21 +95,25 @@ function findWorkspaceFile(root: string, name: string): string | null {
 }
 
 const newId = (p: string) => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
-  const t = setTimeout(resolve, ms);
-  signal?.addEventListener("abort", () => { clearTimeout(t); resolve(); }, { once: true });
-});
+export { isTransient };
 
-/** Network-level failures and engine restarts (retry); request errors are not retried. */
-export function isTransient(err: unknown): boolean {
-  const m = err instanceof Error ? `${err.name} ${err.message} ${String((err as any).cause?.code ?? "")}` : String(err);
-  return /fetch failed|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|UND_ERR|socket|terminated|other side closed|model 50[234]|network/i.test(m);
+/** The request was too long for the engine: compact before trying again. */
+const tooLong = (err: unknown) => /context (size|length|window)|too long|too many tokens|exceeds?\b/i.test(err instanceof Error ? err.message : String(err));
+/**
+ * A model error that ends the turn, worth trying again after a pause: engine errors, broken
+ * streams, a request too long. Not a wrong key, model or URL, nor another bad request.
+ */
+function recoverable(err: unknown): boolean {
+  const m = err instanceof Error ? err.message : String(err);
+  if (/model 400\b/i.test(m)) return tooLong(err);
+  return !/model 40[1345]\b|no model available/i.test(m);
 }
 
 interface Run { abort: AbortController; status: SessionStatus; /** Messages the user sent while the turn runs (steering). */ steer?: string[]; /** Applied edits, also of subagents (turnEnd hooks). */ edits?: number }
-type TurnKind = "user" | "wake" | "resume" | "subagent" | "steer";
+/** "continue": go on with the turn as it stands (Resume after an error or a loop stop), no new message. */
+type TurnKind = "user" | "wake" | "resume" | "subagent" | "steer" | "continue";
 type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
-interface ToolRun { result: string; stop?: boolean; attach?: string }
+interface ToolRun { result: string; stop?: boolean; attach?: string; /** Title and summary in one line, and the short error of a failed call (loop check). */ line?: string; error?: string }
 
 export class Agent {
   private runs = new Map<string, Run>();
@@ -647,8 +656,37 @@ export class Agent {
     this.emit(s.id, { type: "status", status: { ...run.status } });
   }
 
-  private notice(s: Session, text: string, level: "info" | "warn" | "error" = "info"): void {
-    this.addItem(s, { id: newId("n"), kind: "notice", text, at: Date.now(), level });
+  private notice(s: Session, text: string, level: "info" | "warn" | "error" = "info", action?: "resume"): void {
+    this.addItem(s, { id: newId("n"), kind: "notice", text, at: Date.now(), level, ...(action ? { action } : {}) });
+  }
+
+  /** A new turn starts: earlier Resume offers are done with. */
+  private clearResume(s: Session): void {
+    for (const it of s.items) if (it.kind === "notice" && it.action) { delete it.action; this.updateItem(s, it); }
+  }
+
+  /** A loop sign: ask the side model. Returns the reason to stop, or null to go on. */
+  private async checkLoop(s: Session, run: Run, sign: LoopSign, loops: LoopCheck): Promise<string | null> {
+    const side = await this.d.sideModel?.().catch(() => null);
+    let verdict: { stuck: boolean; reason: string } | null = null;
+    if (side) {
+      this.setStatus(s, run, { phase: "checking", line: "checking with the side model whether the agent is stuck…" });
+      const task = [...s.items].reverse().find((i) => i.kind === "user")?.text ?? s.running?.prompt ?? "";
+      verdict = await judgeLoop(side, String(task), sign, loops.recent, this.d.retryBaseMs);
+    }
+    this.audit("loop-check", `${s.id}: ${sign.reason} → ${verdict ? (verdict.stuck ? `stuck: ${verdict.reason}` : "progress") : "no side model verdict"}`);
+    if (verdict?.stuck) return verdict.reason || sign.reason;
+    if (verdict || sign.kind === "quiet") {
+      if (!verdict) this.notice(s, `${sign.reason}: the side model could not check whether the agent is stuck, so it goes on.`, "info");
+      loops.clear(sign);
+      return null;
+    }
+    return sign.reason; // the same call or error again and again, and no side model to say otherwise
+  }
+
+  /** Resume a stopped turn (the Resume button): the model goes on from where it stopped. */
+  resume(sessionId: string): Promise<string> {
+    return this.prompt(sessionId, "", "continue");
   }
 
   /** Get the model, waiting (with backoff) while the workstation is unreachable. */
@@ -684,10 +722,17 @@ export class Agent {
       const id = newId("u");
       (s.checkpoints ??= {})[id] = { epoch: s.epoch ?? 0, index: s.messages.length, tokens: s.contextTokens, ...(s.pendingNotes?.length ? { notes: s.pendingNotes } : {}), ...(question ? { question } : {}) };
       this.addItem(s, { id, kind: "user", text: shown, at: Date.now(), rewind: true });
-    } else if (kind !== "steer") this.addItem(s, { id: newId("u"), kind: "user", text: shown, at: Date.now() }); // steering: shown when sent
+    } else if (kind === "continue") this.notice(s, "Resumed.", "info");
+    else if (kind !== "steer") this.addItem(s, { id: newId("u"), kind: "user", text: shown, at: Date.now() }); // steering: shown when sent
+    if (kind !== "subagent") this.clearResume(s);
     const notes = kind !== "subagent" && s.pendingNotes?.length ? s.pendingNotes.join("\n") + "\n\n" : "";
     if (notes) s.pendingNotes = undefined;
-    s.messages.push({ role: "user", content: notes + (kind === "wake" ? `[Notification from your timers/watchers or background subagents — not typed by the user]\n${prompt}` : prompt) });
+    if (kind === "continue") {
+      // The conversation goes on as it stands (it ends with tool results or the user's message);
+      // only notes, or a finished answer, need a message to answer.
+      const last = s.messages.at(-1);
+      if (notes || !last || (last.role === "assistant" && !last.tool_calls?.length)) s.messages.push({ role: "user", content: `${notes}[Climber: the user pressed Resume; go on with the task.]` });
+    } else s.messages.push({ role: "user", content: notes + (kind === "wake" ? `[Notification from your timers/watchers or background subagents — not typed by the user]\n${prompt}` : prompt) });
     this.emit(s.id, { type: "status", status: { ...run.status } });
     // Title from the first request right away (in parallel), not after a possibly long first turn.
     if (kind === "user") void this.maybeTitle(s, prompt);
@@ -709,7 +754,7 @@ export class Agent {
       extra: [...mcp.extras, ...this.sessionTools(s, run, () => llm!, kind)],
     };
     const tools = toolSpecs(host);
-    const maxRounds = this.d.maxToolRounds ?? 80;
+    const maxRounds = this.d.maxToolRounds || Infinity;
     // The system prompt is the start of every request: if it changes, the engine has to process the
     // whole context again. So the memory is read once per turn (a note saved during the turn is in
     // the conversation anyway), and the status panel is not part of it (see maybeCompact).
@@ -717,14 +762,21 @@ export class Agent {
     const runStarted = Date.now();
     const endHooks = kind === "subagent" ? [] : hooksFor(this.d.hooks, "turnEnd", s.workspaceRoot);
     let retries = 0, checkedEdits = 0, failing = false;
+    // Loop check (instead of a fixed limit of rounds) and recovery from failed model requests.
+    const loops = new LoopCheck();
+    const recoverDelays = this.d.recoverDelaysMs ?? [5_000, 15_000, 30_000];
+    let recoveries = 0, round = 0, steered = false;
 
-    try {
-      for (let round = 0; ; round++) {
+    for (;;) try {
+      for (; ; round++) {
         if (signal.aborted) break;
-        if (round >= maxRounds) { this.notice(s, `Stopped after ${maxRounds} tool rounds. Send "continue" to go on.`, "warn"); break; }
+        if (round >= maxRounds) {
+          this.notice(s, `Stopped after ${maxRounds} tool rounds (maxToolRounds in the local config).`, "warn", kind === "subagent" ? undefined : "resume");
+          break;
+        }
         await this.maybeCompact(s, llm, run, signal);
 
-        if (round > 0) this.takeSteer(s, run);
+        if (round > 0 && this.takeSteer(s, run)) steered = true;
         const system = buildSystemPrompt({
           workspaceRoot: s.workspaceRoot, modelId: llm.info.id, skills: host.skills, memory, summary: s.summary,
           extra: [
@@ -736,6 +788,7 @@ export class Agent {
         const messages: ChatMessage[] = [{ role: "system", content: system }, ...s.messages];
 
         const res = await this.streamWithRetry(s, run, () => llm!, async () => { llm = (await this.d.getLlm(true)) ?? llm; }, messages, tools, signal);
+        recoveries = 0; // the model answered: a later failure gets its three tries again
         s.contextTokens = res.promptTokens + res.completionTokens;
         this.setStatus(s, run, { ctx: this.ctx(s.contextTokens), tokPerSec: res.tokPerSec ?? run.status.tokPerSec });
 
@@ -806,12 +859,38 @@ export class Agent {
         }
         this.d.store.save(s);
         if (results.some((r) => r.stop)) break;
+
+        // Going round in circles? A sign goes to the side model; without it, clear cases stop.
+        const sign = loops.round(res.toolCalls.map((c, i) => ({ name: c.function.name, args: c.function.arguments, line: results[i].line ?? c.function.name, error: results[i].error })), run.edits ?? 0, steered);
+        steered = false;
+        const stuck = sign && !signal.aborted ? await this.checkLoop(s, run, sign, loops) : null;
+        if (stuck) {
+          this.notice(s, `Stopped: the agent seems to be stuck (${stuck}).`, "warn", kind === "subagent" ? undefined : "resume");
+          s.pendingNotes = [...(s.pendingNotes ?? []), `[Climber stopped your previous turn: a check found you were probably stuck (${stuck}). If you go on, try a different approach instead of repeating the same steps.]`];
+          if (kind === "subagent") finalText = `Stopped: the subagent seemed to be stuck (${stuck}).`;
+          else this.needsYou(s, `stopped, seems stuck: ${stuck}`);
+          break;
+        }
       }
+      break;
     } catch (err) {
-      if (!signal.aborted) {
-        ok = false;
-        this.notice(s, `Model request failed: ${err instanceof Error ? err.message : String(err)}`, "error");
+      if (signal.aborted) break;
+      const msg = err instanceof Error ? err.message : String(err);
+      // The conversation is intact (a failed request adds nothing), so trying again repeats nothing.
+      if (recoveries < recoverDelays.length && recoverable(err)) {
+        const wait = recoverDelays[recoveries++];
+        this.notice(s, `Model request failed: ${msg}. Trying again in ${Math.round(wait / 1000)} s (${recoveries} of ${recoverDelays.length}).`, "warn");
+        this.setStatus(s, run, { phase: "waiting", line: `model request failed — trying again in ${Math.round(wait / 1000)} s` });
+        await sleep(wait, signal);
+        if (signal.aborted) break;
+        llm = (await this.d.getLlm(true).catch(() => null)) ?? llm;
+        if (tooLong(err)) await this.maybeCompact(s, llm, run, signal, true).catch(() => false);
+        continue;
       }
+      ok = false;
+      this.notice(s, `Model request failed: ${msg}`, "error", kind === "subagent" ? undefined : "resume");
+      if (kind !== "subagent") this.needsYou(s, `model request failed: ${msg}`);
+      break;
     }
     if (signal.aborted) {
       ok = false;
@@ -895,6 +974,14 @@ export class Agent {
 
   private async runTool(s: Session, run: Run, host: ToolHost, name: string, rawArgs: string, signal: AbortSignal): Promise<ToolRun> {
     const item: ToolItem = { id: newId("tool"), kind: "tool", at: Date.now(), name, title: name, status: "running", summary: "" };
+    const r = await this.execTool(item, s, run, host, name, rawArgs, signal);
+    // For the loop check: one line per call, and the error of a failed one.
+    r.line = `${item.title}${item.summary ? ` → ${item.summary}` : ""}`.replace(/\s+/g, " ").slice(0, 200);
+    if (item.status === "error") r.error = (item.summary || "error").slice(0, 200);
+    return r;
+  }
+
+  private async execTool(item: ToolItem, s: Session, run: Run, host: ToolHost, name: string, rawArgs: string, signal: AbortSignal): Promise<ToolRun> {
     let args: Record<string, any>;
     try { args = rawArgs.trim() ? JSON.parse(rawArgs) : {}; }
     catch (e) {
@@ -1001,7 +1088,7 @@ export class Agent {
       const side = info.kind === "shell" && info.command ? await this.d.sideModel?.().catch(() => null) : null;
       if (side && info.command) {
         this.setStatus(s, run, { phase: "approval", line: `checking command with the side model…` });
-        const verdict = await assessCommand(info.command, `${side.endpoint.replace(/\/$/, "")}/chat/completions`, side.timeoutMs, fetch, side.id, side.headers, { workspaceRoot: s.workspaceRoot, shell: shellKind() });
+        const verdict = await assessCommand(info.command, `${side.endpoint.replace(/\/$/, "")}/chat/completions`, side.timeoutMs, fetch, side.id, side.headers, { workspaceRoot: s.workspaceRoot, shell: shellKind() }, this.d.retryBaseMs);
         if (verdict === "approve") { this.record(s, "approved", "side-model", info); item.approvedBy = "side-model"; return { decision: "approved" }; }
         info = { ...info, forceManual: [verdict === "deny" ? "the side model flagged this command" : "the side model was unsure"] };
       }
@@ -1440,10 +1527,22 @@ export class Agent {
       if (m.role === "assistant") return `assistant: ${m.content ?? ""}${m.tool_calls ? `\n[called ${m.tool_calls.map((c) => `${c.function.name}(${c.function.arguments.slice(0, 300)})`).join(", ")}]` : ""}`;
       return `${m.role}: ${contentText(m.content)}`;
     }).join("\n");
-    const summary = await llm.complete([
-      { role: "system", content: "You compress coding-agent conversations. Write a dense summary that lets the agent continue: the user's goals and requests, decisions, files created or changed (with paths), commands run and their results, open problems and next steps. Use bullet points." },
-      { role: "user", content: `${s.summary ? `Earlier summary:\n${s.summary}\n\n` : ""}Conversation to summarize:\n${transcript.slice(-150_000)}` },
-    ], signal);
+    // Like every model call of a turn, it waits out a network drop (in a turn until the connection is
+    // back; /compact tries three times).
+    const summary = await withRetry(() => {
+      if (run) this.setStatus(s, run, { phase: "compacting", line: "compacting context…" });
+      return llm.complete([
+        { role: "system", content: "You compress coding-agent conversations. Write a dense summary that lets the agent continue: the user's goals and requests, decisions, files created or changed (with paths), commands run and their results, open problems and next steps. Use bullet points." },
+        { role: "user", content: `${s.summary ? `Earlier summary:\n${s.summary}\n\n` : ""}Conversation to summarize:\n${transcript.slice(-150_000)}` },
+      ], signal);
+    }, {
+      signal, baseMs: this.d.retryBaseMs, attempts: run ? Infinity : 3,
+      onWait: (ms, attempt, err) => {
+        if (!run) return;
+        if (attempt === 0) this.notice(s, `Lost the connection to the workstation while compacting (${err instanceof Error ? err.message : err}). Retrying until it is back.`, "warn");
+        this.setStatus(s, run, { phase: "waiting", line: `workstation unreachable — retrying in ${Math.round(ms / 1000)} s` });
+      },
+    });
     this.d.store.closeEpoch(s); // keep the full messages for rewind
     // The update_status calls may be among the summarized messages: keep the panel's last entry.
     const panel = s.panel?.at(-1);
@@ -1473,14 +1572,14 @@ export class Agent {
     const side = await this.d.sideModel?.().catch(() => null);
     if (!side) return;
     try {
-      const res = await fetch(`${side.endpoint.replace(/\/$/, "")}/chat/completions`, {
+      const res = await withRetry(() => fetch(`${side.endpoint.replace(/\/$/, "")}/chat/completions`, {
         method: "POST", headers: { "content-type": "application/json", ...side.headers },
         body: JSON.stringify({
           model: side.id, temperature: 0, max_tokens: 24,
           messages: [{ role: "user", content: `Write a short title (2-5 words, no quotes, no punctuation at the end) for a coding chat that starts with this request:\n\n${prompt.slice(0, 2000)}` }],
         }),
         signal: AbortSignal.timeout(side.timeoutMs),
-      });
+      }), { attempts: 3, baseMs: (this.d.retryBaseMs ?? 1000) * 2 });
       if (!res.ok) return;
       const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
       const title = String(data.choices?.[0]?.message?.content ?? "").split("\n")[0].trim().replace(/^["'#*\s]+|["'.*\s]+$/g, "").slice(0, 60);

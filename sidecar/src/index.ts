@@ -105,6 +105,7 @@ export async function main(): Promise<void> {
     pairBaseUrl: cfg.relay?.publicUrl ?? cfg.relay?.url,
     relay,
     maxParallelSubagents: cfg.maxParallelSubagents,
+    maxToolRounds: cfg.maxToolRounds,
     compactionPct: cfg.compactionThreshold,
     hooks: cfg.hooks,
     onIdle: exit,

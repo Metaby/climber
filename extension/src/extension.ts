@@ -1,5 +1,5 @@
 import * as vscode from "vscode";
-import { statSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { SidecarClient, LOG_FILE, PROTOCOL } from "./client.js";
@@ -8,6 +8,7 @@ import { PairingPanel } from "./pairing.js";
 import { VERSION } from "./version.js";
 import { StatusView } from "./statusView.js";
 import { openRelayConfig, RelayConfigFs } from "./relayConfig.js";
+import { BelayDraftFs, offerBelay } from "./belay.js";
 
 const VIEW_TYPE = "climber.chat";
 let client: SidecarClient;
@@ -16,6 +17,8 @@ let statusItem: vscode.StatusBarItem;
 let sessionsView: SessionsProvider;
 let statusView: StatusView;
 let ctx: vscode.ExtensionContext;
+/** BELAY.md proposals as editor tabs (saving one writes BELAY.md). */
+const belayFs = new BelayDraftFs((m, p) => client.call(m, p));
 
 const log = (s: string) => output?.appendLine(`[${new Date().toLocaleTimeString()}] ${s}`);
 const workspaceRoots = () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
@@ -101,7 +104,6 @@ class ChatPanel {
           this.sessionId = r.session.id;
           this.reply(m.id, r.session.id);
           sessionsView.refresh();
-          if (r.legacyFiles?.length) void offerMigration(root, r.legacyFiles, r.session.id);
         } catch (e) { this.reply(m.id, undefined, (e as Error).message); }
         return;
       }
@@ -117,6 +119,7 @@ class ChatPanel {
       case "hunks": if (typeof m.approvalId === "string" && Array.isArray(m.mask)) setHunkMask(m.approvalId, m.mask.map(Boolean), this); return;
       case "show-sessions": void vscode.commands.executeCommand("workbench.view.extension.climber"); return;
       case "open-config": void (m.which === "relay" ? openRelayConfig() : openConfig()); return;
+      case "belay-offer": if (typeof m.sessionId === "string" && Array.isArray(m.files)) void offerBelay((x, p) => client.call(x, p), belayFs, m.sessionId, m.files.map(String), m.force === true); return;
       case "model-switched": {
         const r = m.result ?? {};
         const t = r.test ?? {};
@@ -353,21 +356,6 @@ async function searchChats(): Promise<void> {
 
 // ------------------------------------------------------------------ misc
 
-async function offerMigration(root: string, files: string[], sessionId: string): Promise<void> {
-  // Once per workspace; a decline is remembered until the legacy files change (G10).
-  const sig = files.map((f) => { try { return `${f}:${statSync(join(root, f)).mtimeMs}`; } catch { return f; } }).join("|");
-  const key = `climber.migrationDeclined:${root}`;
-  if (ctx.workspaceState.get(key) === sig) return;
-  const pick = await vscode.window.showInformationMessage(
-    `Climber found ${files.join(", ")}. Migrate the instructions into BELAY.md?`, "Migrate", "Not now");
-  if (pick === "Migrate") {
-    await client.call("session/prompt", {
-      sessionId,
-      text: `Migrate the project instructions from ${files.join(" and ")} into a new BELAY.md at the workspace root. Keep all rules and facts, drop tool-specific wording that doesn't apply to Climber, and don't delete the original files.`,
-    }).catch((e) => vscode.window.showErrorMessage(`Climber: ${(e as Error).message}`));
-  } else if (pick === "Not now") await ctx.workspaceState.update(key, sig);
-}
-
 function connectionText(): string {
   return client.model ? `${client.model.label ?? client.model.id}` : "connected";
 }
@@ -404,6 +392,8 @@ export const CONFIG_TEMPLATE = `// Climber configuration for this computer (JSON
   "compactionThreshold": 80,
   // Subagents running at the same time (a relay can set it per model).
   "maxParallelSubagents": 2,
+  // A fixed limit of tool rounds per turn; unset: none (a loop check stops an agent that is stuck).
+  // "maxToolRounds": 200,
   // run_shell: "auto" (Git Bash on Windows if installed, else PowerShell; sh elsewhere), "bash", "powershell", "sh" or a path.
   "shell": "auto",
 
@@ -587,6 +577,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("climber.openConfig", openConfig),
     vscode.commands.registerCommand("climber.openRelayConfig", openRelayConfig),
     vscode.workspace.registerFileSystemProvider(RelayConfigFs.scheme, new RelayConfigFs((m, p) => client.call(m, p)), { isCaseSensitive: true }),
+    vscode.workspace.registerFileSystemProvider(BelayDraftFs.scheme, belayFs, { isCaseSensitive: true }),
     vscode.workspace.onDidSaveTextDocument(async (doc) => {
       // The sidecar watches its config and restarts onto a valid change once no chat is working.
       if (doc.uri.scheme !== "file" || doc.uri.fsPath.toLowerCase() !== configFilePath().toLowerCase()) return;
