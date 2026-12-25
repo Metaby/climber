@@ -18,13 +18,13 @@ export const ALLOWED_RPC = [
 /** Extension-handled webview messages. */
 export const ALLOWED_WEBVIEW_MESSAGES = ["ready", "rpc", "create-session", "open-diff", "meta", "show-sessions", "open-config", "belay-offer", "hunks", "model-switched"] as const;
 
-export function chatHtml(opts: { nonce: string; cspSource: string; cssUri: string; uiUri: string; hostUri: string; build?: string }): string {
+export function chatHtml(opts: { nonce: string; cspSource: string; cssUri: string; uiUri: string; hostUri: string; timeFormat?: { locale?: string; hour12?: boolean } }): string {
   const { nonce, cspSource } = opts;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}'; img-src ${cspSource} data:; font-src ${cspSource};">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="${opts.cssUri}">
-</head><body><div id="app" data-ext-version="${VERSION}" data-ext-build="${(opts.build ?? "").replace(/[^\w.-]/g, "")}" style="display:flex;flex-direction:column;height:100vh"></div>
+</head><body><div id="app" data-ext-version="${VERSION}" data-time-format="${JSON.stringify(opts.timeFormat ?? {}).replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;")}" style="display:flex;flex-direction:column;height:100vh"></div>
 <script nonce="${nonce}" src="${opts.uiUri}"></script>
 <script nonce="${nonce}" src="${opts.hostUri}"></script>
 </body></html>`;

@@ -9,7 +9,7 @@
   const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   const CHECK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
   /** Climber release version: set by scripts/release.mjs, the same in every part of the repo. */
-  const VERSION = "0.5.0";
+  const VERSION = "0.5.1";
   /** Slash commands, in the order the command list shows them. */
   const COMMANDS = [
     { name: "/clear", desc: "Archive this chat and start a fresh one in the same workspace." },
@@ -173,6 +173,11 @@
     root.append(header, panel, log, status, ctx, composer, hint);
 
     const st = { pending: { mode: null, scope: null }, sessionId: null, meta: null, items: new Map(), approvals: new Map(), hunkMask: new Map(), panel: [], busy: false, status: null, workspaceOpen: true, readOnly: false };
+    // Dates and times as the host's system writes them (VS Code passes its region settings; the
+    // device's browser follows its own).
+    const TF = host.timeFormat || {};
+    const LOC = TF.locale ? [TF.locale] : [], H12 = typeof TF.hour12 === "boolean" ? { hour12: TF.hour12 } : {};
+    const HM = { hour: "2-digit", minute: "2-digit", ...H12 };
     let renderQueued = new Set(), rafPending = false;
 
     function empty() {
@@ -201,7 +206,7 @@
       panel.style.display = "";
       const last = st.panel[st.panel.length - 1];
       const top = h("div", "top");
-      top.append(h("span", "ph", last ? last.phase : "status"), h("span", "tx", last ? last.text : "no status yet"), h("span", "at", (last ? new Date(last.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "")));
+      top.append(h("span", "ph", last ? last.phase : "status"), h("span", "tx", last ? last.text : "no status yet"), h("span", "at", (last ? new Date(last.at).toLocaleTimeString(LOC, HM) : "")));
       panel.appendChild(top);
       if (last && typeof last.progress === "number") {
         const bar = h("div", "bar"); const fill = h("div"); fill.style.width = Math.max(1, Math.min(100, last.progress)) + "%"; bar.appendChild(fill);
@@ -213,7 +218,7 @@
       st.panelLastAt = last ? last.at : 0;
       const hist = h("div", "hist");
       for (const e of st.panel.slice(0, -1).reverse()) {
-        const r = h("div", "row"); r.append(h("span", "at", new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })), h("span", "ph", e.phase), h("span", "tx", e.text));
+        const r = h("div", "row"); r.append(h("span", "at", new Date(e.at).toLocaleTimeString(LOC, HM)), h("span", "ph", e.phase), h("span", "tx", e.text));
         hist.appendChild(r);
       }
       panel.appendChild(hist);
@@ -306,13 +311,13 @@
     }
 
     // ---- timestamps: time on messages, a divider when the day changes, the time on hover for rows
-    const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const fullTime = (ms) => new Date(ms).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+    const clock = (ms) => new Date(ms).toLocaleTimeString(LOC, HM);
+    const fullTime = (ms) => new Date(ms).toLocaleString(LOC, { dateStyle: "medium", timeStyle: "short", ...H12 });
     const dayKey = (ms) => new Date(ms).toDateString();
     function dayDivider(ms) {
       const d = new Date(ms), today = new Date(), yesterday = new Date(Date.now() - 86_400_000);
       const label = d.toDateString() === today.toDateString() ? "Today" : d.toDateString() === yesterday.toDateString() ? "Yesterday"
-        : d.toLocaleDateString([], { weekday: "short", day: "numeric", month: "short", ...(d.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
+        : d.toLocaleDateString(LOC, { weekday: "short", day: "numeric", month: "short", ...(d.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
       return h("div", "c-day", label);
     }
     function stamp(el, ms) { if (ms) { el.dataset.time = clock(ms); el.title = fullTime(ms); } return el; }
@@ -441,14 +446,6 @@
     }
 
     function isLast(id) { const keys = [...st.items.keys()]; return keys[keys.length - 1] === id; }
-
-    /** "0.5.0+20261225.1553-a73e97": the release number, then when and from what the build was made. */
-    function versionLabel(version, build) {
-      const m = /^(\d{10,})-([0-9a-f]+)$/.exec(build || "");
-      if (!m) return build ? `${version}+${build}` : version;
-      const t = new Date(Number(m[1])).toISOString();
-      return `${version}+${t.slice(0, 10).replace(/-/g, "")}.${t.slice(11, 16).replace(":", "")}-${m[2].slice(0, 6)}`;
-    }
 
     // ---- pictures of rows: a chat carries only references; each picture is loaded once when shown.
     // The host may know a quicker source (the device: the workstation's copy, also with the laptop
@@ -882,7 +879,7 @@
       const list = h("div", "list");
       for (const it of points) {
         const row = h("button", "row");
-        row.append(h("span", "msg", it.text.replace(/\s+/g, " ").slice(0, 120)), h("span", "desc", new Date(it.at).toLocaleString([], { dateStyle: "short", timeStyle: "short" })));
+        row.append(h("span", "msg", it.text.replace(/\s+/g, " ").slice(0, 120)), h("span", "desc", new Date(it.at).toLocaleString(LOC, { dateStyle: "short", timeStyle: "short", ...H12 })));
         row.onclick = () => { ov.remove(); rewindDialog(it); };
         list.appendChild(row);
       }
@@ -1204,7 +1201,7 @@
           if (args.trim()) { localNotice(`Periodic updates are status timers now: /timer every ${/^\d+$/.test(args.trim()) ? args.trim() : "5"}m <what to check>. /status alone shows the status history.`, "warn"); return; }
           const w = await host.rpc("session/watchers", { sessionId: sid }).catch(() => ({ watchers: [] }));
           const timers = w.watchers.filter((x) => x.status);
-          const hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+          const hm = (ms) => new Date(ms).toLocaleTimeString(LOC, HM);
           const hist = st.panel.slice().reverse().map((e) => `${hm(e.at)}  ${e.phase}${e.text ? ": " + e.text : ""}`).join("\n");
           const tm = timers.map((x) => `${x.label || x.note}  every ${(x.everyMs || 60000) / 60000} min until ${hm(x.until)} · ${x.checks || 0} check(s)   (/timer stop ${x.id})`).join("\n");
           sheet("Status", (tm ? "Running timers\n" + tm + "\n\n" : "No status timers. Start one: /timer every 5m <what to check>\n\n") + (hist ? "History (newest first)\n" + hist : "No status entries yet."), false);
@@ -1226,22 +1223,18 @@
           return;
         }
         case "/version": {
-          // Version+build: the number names the release; the build (UTC time and content hash) tells
-          // builds between releases apart.
           const rows = [["This chat view", VERSION]];
-          if (host.hostInfo) rows.push([host.hostInfo.name, versionLabel(host.hostInfo.version, host.hostInfo.build)]);
+          if (host.hostInfo) rows.push([host.hostInfo.name, host.hostInfo.version]);
           let v = null;
           try { v = await host.rpc("climber/version", {}); } catch (e) { rows.push(["Laptop (sidecar)", "unknown: " + String(e.message || e)]); }
           if (v) {
-            rows.push(["Laptop (sidecar)", `${versionLabel(v.sidecar.version, v.sidecar.build)}  protocol ${v.sidecar.protocol}`]);
+            rows.push(["Laptop (sidecar)", `${v.sidecar.version}  protocol ${v.sidecar.protocol}`]);
             rows.push(["Workstation relay", v.relay ? `${v.relay.version}  protocol ${v.relay.protocol}` : v.relayConfigured ? "not reachable" : "not configured"]);
           }
           const versions = [VERSION, host.hostInfo && host.hostInfo.version, v && v.sidecar.version, v && v.relay && v.relay.version].filter(Boolean);
-          const staleSidecar = v && host.hostInfo && host.hostInfo.build && v.sidecar.build !== host.hostInfo.build && host.hostInfo.version === v.sidecar.version;
           const width = Math.max(...rows.map((x) => x[0].length));
           const text = rows.map(([k, val]) => k.padEnd(width + 2) + val).join("\n") + "\n\n" +
             (new Set(versions).size > 1 ? "The parts run different versions. Update the older ones (VS Code: install the extension and reload the window; device: reload the app)."
-              : staleSidecar ? `All parts are Climber ${VERSION}, but the laptop's sidecar is another build than the extension's: it switches once no chat is working (or run "Climber: Restart Sidecar").`
               : `All parts run Climber ${VERSION}.`);
           sheet("Versions", text, false);
           return;
@@ -1254,7 +1247,7 @@
           if (!a) {
             const r = await host.rpc("session/watchers", { sessionId: sid });
             const timers = r.watchers.filter((w) => w.status);
-            sheet("Status timers", timers.length ? timers.map((w) => `${w.id}  every ${(w.everyMs || 60000) / 60000} min until ${new Date(w.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · ${w.checks || 0} check(s)${w.skipped ? `, ${w.skipped} skipped (chat busy)` : ""}\n    ${w.note}`).join("\n\n") + "\n\nStop one: /timer stop <id>, or Stop on its row in the chat."
+            sheet("Status timers", timers.length ? timers.map((w) => `${w.id}  every ${(w.everyMs || 60000) / 60000} min until ${new Date(w.until).toLocaleTimeString(LOC, HM)} · ${w.checks || 0} check(s)${w.skipped ? `, ${w.skipped} skipped (chat busy)` : ""}\n    ${w.note}`).join("\n\n") + "\n\nStop one: /timer stop <id>, or Stop on its row in the chat."
               : "No status timers in this chat.\n\nStart one: /timer every 5m for 2h check the download of qwen5.gguf\n(every: at least 1 minute; for: how long, default 2 hours). Each check's one-line result goes to the status panel.", false);
             return;
           }
@@ -1265,18 +1258,18 @@
           const every = toMin(m[1], m[2]);
           if (every < 1) localNotice("Each check is a model call, so the shortest interval is 1 minute.", "warn");
           const { timer } = await host.rpc("timer/create", { sessionId: sid, everyMinutes: Math.max(1, every), forMinutes: m[3] ? toMin(m[3], m[4]) : undefined, task: m[5].trim() });
-          localNotice(`Timer ${timer.id}: every ${timer.everyMs / 60000} min until ${new Date(timer.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}. Results go to the status panel.`);
+          localNotice(`Timer ${timer.id}: every ${timer.everyMs / 60000} min until ${new Date(timer.until).toLocaleTimeString(LOC, HM)}. Results go to the status panel.`);
           return;
         }
         case "/watchers": {
           if (!need()) return;
           const r = await host.rpc("session/watchers", { sessionId: sid });
-          sheet("Timers and watchers", r.watchers.length ? r.watchers.map((w) => `${w.id}  ${w.kind}  ${w.target}${w.fireAt ? "  fires " + new Date(w.fireAt).toLocaleTimeString() : ""}${w.state ? "  (" + w.state + ")" : ""}\n    ${w.note}`).join("\n\n") : "None.", false);
+          sheet("Timers and watchers", r.watchers.length ? r.watchers.map((w) => `${w.id}  ${w.kind}  ${w.target}${w.fireAt ? "  fires " + new Date(w.fireAt).toLocaleTimeString(LOC, HM) : ""}${w.state ? "  (" + w.state + ")" : ""}\n    ${w.note}`).join("\n\n") : "None.", false);
           return;
         }
         case "/audit": {
           const r = await host.rpc("audit/list", { limit: 300 });
-          sheet("Audit log (workstation)", (r.entries || []).map((e) => `${new Date(e.at_ms).toLocaleString()}  ${e.kind}  ${e.detail}`).join("\n") || "Empty.", false);
+          sheet("Audit log (workstation)", (r.entries || []).map((e) => `${new Date(e.at_ms).toLocaleString(LOC, H12)}  ${e.kind}  ${e.detail}`).join("\n") || "Empty.", false);
           return;
         }
         case "/config-local": case "/config-relay": {

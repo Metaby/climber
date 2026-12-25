@@ -11,6 +11,8 @@ export interface StatusViewDeps {
   load(): Promise<any[]>;
   open(sessionId: string): void;
   stopTimer(timerId: string): Promise<void>;
+  /** The system's date and time format. */
+  timeFormat?: () => { locale?: string; hour12?: boolean };
 }
 
 export class StatusView implements vscode.WebviewViewProvider {
@@ -24,7 +26,7 @@ export class StatusView implements vscode.WebviewViewProvider {
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
     view.webview.options = { enableScripts: true };
-    view.webview.html = statusHtml(randomBytes(16).toString("base64"), view.webview.cspSource);
+    view.webview.html = statusHtml(randomBytes(16).toString("base64"), view.webview.cspSource, this.deps.timeFormat?.() ?? {});
     view.webview.onDidReceiveMessage(async (m) => {
       if (m?.type === "ready") this.refresh(true);
       else if (m?.type === "open" && typeof m.sessionId === "string") this.deps.open(m.sessionId);
@@ -47,7 +49,7 @@ export class StatusView implements vscode.WebviewViewProvider {
   }
 }
 
-function statusHtml(nonce: string, cspSource: string): string {
+function statusHtml(nonce: string, cspSource: string, tf: { locale?: string; hour12?: boolean }): string {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}';">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -86,13 +88,15 @@ function statusHtml(nonce: string, cspSource: string): string {
   const root = document.getElementById("root");
   const openHist = new Set(); // expanded "earlier" lists survive the redraws
   const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; };
-  const hm = (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const TF = ${JSON.stringify(tf).replace(/</g, "\\u003c")};
+  const LOC = TF.locale ? [TF.locale] : [], H12 = typeof TF.hour12 === "boolean" ? { hour12: TF.hour12 } : {};
+  const hm = (ms) => new Date(ms).toLocaleTimeString(LOC, { hour: "2-digit", minute: "2-digit", ...H12 });
   function ago(ms, now) {
     const s = Math.max(0, Math.round((now - ms) / 1000));
     if (s < 60) return "just now";
     if (s < 3600) return Math.round(s / 60) + " min ago";
     const d = new Date(ms), t = new Date(now);
-    return d.toDateString() === t.toDateString() ? hm(ms) : d.toLocaleDateString([], { day: "numeric", month: "short" }) + " " + hm(ms);
+    return d.toDateString() === t.toDateString() ? hm(ms) : d.toLocaleDateString(LOC, { day: "numeric", month: "short" }) + " " + hm(ms);
   }
   function render(sessions, now) {
     root.textContent = "";
@@ -116,7 +120,7 @@ function statusHtml(nonce: string, cspSource: string): string {
       head.appendChild(el("span", "title", s.title));
       if (s.waiting) head.appendChild(el("span", "state", s.waiting === "approval" ? "needs approval" : "question"));
       else if (s.busy) head.appendChild(el("span", "state busy", "working…"));
-      if (last) { const w = el("span", "when", ago(last.at, now)); w.title = new Date(last.at).toLocaleString(); head.appendChild(w); }
+      if (last) { const w = el("span", "when", ago(last.at, now)); w.title = new Date(last.at).toLocaleString(LOC, H12); head.appendChild(w); }
       card.appendChild(head);
       if (last) {
         const lastBox = el("div", "entry");

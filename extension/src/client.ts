@@ -23,17 +23,6 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** Wire protocol (keep in sync with sidecar/src/protocol.ts). */
 export const PROTOCOL = 3;
 
-/**
- * A build for people: "0.5.0+20261225.1553-a73e97" (built at that UTC time, from that content).
- * Builds are "<ms timestamp>-<hash>"; others ("dev", "test") are shown as they are.
- */
-export function versionLabel(version: string, build: string | undefined): string {
-  const m = /^(\d{10,})-([0-9a-f]+)$/.exec(build ?? "");
-  if (!m) return build ? `${version}+${build}` : version;
-  const t = new Date(Number(m[1])).toISOString();
-  return `${version}+${t.slice(0, 10).replace(/-/g, "")}.${t.slice(11, 16).replace(":", "")}-${m[2].slice(0, 6)}`;
-}
-
 /** Builds are "<timestamp>-<hash>"; restart only a sidecar older than ours. */
 export function isOlder(running: string, want: string): boolean {
   if (running === want || want === "dev") return false;
@@ -65,10 +54,6 @@ export class SidecarClient {
 
   get connected(): boolean { return !!this.socket && !this.socket.destroyed; }
 
-  /** The build of the sidecar this extension ships, and the one running (they differ until it is replaced). */
-  get bundledBuild(): string { return this.build(); }
-  runningBuild: string | null = null;
-
   private build(): string {
     const f = join(this.cfg().sidecarDir, "build.json");
     try { return JSON.parse(readFileSync(f, "utf8")).build; } catch { return "dev"; }
@@ -92,7 +77,6 @@ export class SidecarClient {
         if (!ok) { this.restartFailures++; if (this.restartFailures >= 2) throw new Error(`the sidecar did not start (see ${LOG_FILE})`); continue; }
       }
       const init = await this.call<any>("initialize", { clientVersion: VERSION, protocol: PROTOCOL, kind: "vscode", workspaces: this.cfg().workspaces });
-      this.runningBuild = typeof init.build === "string" ? init.build : null;
       if (isOlder(init.build, want)) {
         // Never interrupt a working agent for an update: use the running sidecar and replace it
         // once no session is busy (a window opened mid-task would otherwise pause that task).

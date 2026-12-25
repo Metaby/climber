@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 // Versions and releases: one version for the whole repository (the parts ship together).
 //
-// main always carries the version of the next release: the first change after a release raises
-// it, so every build that is installed says what it is.
+// Every change gets its own version: commit it together with `next`, so every build that is
+// installed says what it is. Releases tag the version main carries.
 //
 //   node scripts/release.mjs check [--tag vX.Y.Z]   every version spot agrees (and matches the tag);
-//       code changed since the last tag means the version must be newer than that tag
+//       code changed since the last version change means the version must be raised
 //   node scripts/release.mjs next <patch|minor|major>
-//       the next release's version for the change at hand: the last tag raised by that step, kept
-//       if the version is already there or beyond (a feature after a fix: 0.4.1 -> 0.5.0; another
-//       fix after a feature: stays 0.5.0). Commit it with the change.
+//       raise the version for the change at hand (patch: a fix; minor: a feature or changed
+//       behaviour; major: 1.0, and later breaking changes). Commit it with the change.
 //   node scripts/release.mjs release [--dry-run] [--trailer "Key: value"]...
 //       release the version main carries: add a CHANGELOG.md section from the commit subjects since
 //       the last tag, commit "Release vX.Y.Z" and tag it. Nothing is pushed: push main and the
@@ -68,11 +67,11 @@ function check(tag) {
   if (wrong.length) fail(`versions disagree (expected ${want}):\n${all.map(([w, v]) => `  ${v ?? "missing"}  ${w}`).join("\n")}`);
   if (versions.size !== 1 || !SEMVER.test(want)) fail(`not a version: ${want}`);
   console.log(`release: all ${all.length} version spots are ${want}`);
-  // Changed since the last release, but still its number: installed builds would not say what they are.
-  const last = lastTag();
-  if (!tag && last && last.replace(/^v/, "") === want) {
-    const changed = codeChangedSince(last);
-    if (changed.length) fail(`${changed.length} file(s) changed since ${last} (${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ", …" : ""}), but the version is still ${want}.\n  Set the next release's version with the change: node scripts/release.mjs next <patch|minor> (patch: fixes only; minor: new features or changed behaviour).`);
+  // Code changed since the version was last set, but still that number: the build would not say what it is.
+  const since = lastVersionChange();
+  if (!tag && since && since.version === want) {
+    const changed = codeChangedSince(since.commit);
+    if (changed.length) fail(`${changed.length} file(s) changed since version ${want} was set (${changed.slice(0, 3).join(", ")}${changed.length > 3 ? ", …" : ""}).\n  Raise it with the change: node scripts/release.mjs next <patch|minor> (patch: a fix; minor: a feature or changed behaviour).`);
   }
   // Modules both ends of the sidecar ↔ relay link use: one copy each, kept equal.
   const differ = SHARED.filter((f) => read(`sidecar/src/${f}`).replace(/\r\n/g, "\n") !== read(`relay/src/${f}`).replace(/\r\n/g, "\n"));
@@ -84,9 +83,18 @@ function lastTag() {
   try { return git("tag", "--list", "v*", "--sort=-v:refname").split("\n").filter(Boolean)[0] ?? null; } catch { return null; }
 }
 
-/** Files other than Markdown changed since a tag, committed or not. */
-function codeChangedSince(tag) {
-  const out = execFileSync("git", ["diff", "--name-only", tag], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+/** The last commit that set the version, and that version (null without git history, e.g. a shallow clone). */
+function lastVersionChange() {
+  try {
+    const commit = git("log", "-1", "--format=%H", "--", SOURCES[0]);
+    if (!commit) return null;
+    return { commit, version: CONST.exec(git("show", `${commit}:${SOURCES[0]}`))?.[2] ?? null };
+  } catch { return null; }
+}
+
+/** Files other than Markdown changed since a commit, committed or not. */
+function codeChangedSince(rev) {
+  const out = execFileSync("git", ["diff", "--name-only", rev], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   return out.split("\n").map((f) => f.trim()).filter((f) => f && !/\.md$/i.test(f));
 }
 
@@ -123,32 +131,28 @@ if (cmd === "set") { const v = args[1]; if (!SEMVER.test(v ?? "")) fail("set nee
 if (cmd === "notes") { process.stdout.write(notes(args[1] ?? fail("notes needs a tag"))); process.exit(0); }
 if (!cmd) fail("usage: release.mjs check | next <patch|minor|major> | release [--dry-run] | <patch|minor|major> [--dry-run] | notes vX.Y.Z | set X.Y.Z");
 
-/** The next release's version for a change of this kind (never lower than what main says already). */
+/** The version for a change of this kind: the current one raised by that step. */
 function nextVersion(step) {
   if (!["patch", "minor", "major"].includes(step)) fail(`next needs patch, minor or major (not "${step}")`);
-  const current = spots()[0][1];
-  const last = lastTag();
-  const target = bump(last ? last.replace(/^v/, "") : current, step);
-  return newer(target, current) ? target : current;
+  return bump(spots()[0][1], step);
 }
 
 if (cmd === "next") {
   const current = spots()[0][1];
   const v = nextVersion(args[1]);
-  if (v === current) { console.log(`release: main already carries ${current}, the next release for a ${args[1]} change`); process.exit(0); }
   setVersion(v);
   check();
-  console.log(`release: ${current} -> ${v} (the next release); commit it with the change`);
+  console.log(`release: ${current} -> ${v}; commit it with the change`);
   process.exit(0);
 }
 
 const dry = args.includes("--dry-run");
 const trailers = args.flatMap((a, i) => (a === "--trailer" ? [args[i + 1]] : []));
 const current = spots()[0][1];
-// "release": the version main carries; "patch|minor|major": raised for that kind first (as `next`).
+// "release": the version main carries; "patch|minor|major": raised by that step first (as `next`).
 const next = cmd === "release" ? current : nextVersion(cmd);
 const prev = lastTag();
-if (prev && !newer(next, prev.replace(/^v/, ""))) fail(`${next} is not newer than the last release ${prev}: run release.mjs next <patch|minor> first`);
+if (prev && !newer(next, prev.replace(/^v/, ""))) fail(`${next} is not newer than the last release ${prev}: raise it with release.mjs next <patch|minor> first`);
 if (git("tag", "--list", `v${next}`)) fail(`tag v${next} exists already`);
 if (!dry) {
   if (git("branch", "--show-current") !== "main") fail("release from main");

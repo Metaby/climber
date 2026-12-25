@@ -13,7 +13,9 @@
 
   const ui = ClimberChat.create(document.getElementById("app"), {
     kind: "vscode",
-    hostInfo: { name: "VS Code extension", version: document.getElementById("app").dataset.extVersion || "?", build: document.getElementById("app").dataset.extBuild || "" },
+    hostInfo: { name: "VS Code extension", version: document.getElementById("app").dataset.extVersion || "?" },
+    // Dates and times as the system writes them (VS Code's own language may differ).
+    timeFormat: (() => { try { return JSON.parse(document.getElementById("app").dataset.timeFormat || "{}"); } catch { return {}; } })(),
     rpc: (method, params) => call("rpc", { method, params: params || {} }),
     createSession: () => call("create-session", {}),
     persist: (s) => vscode.setState(s),

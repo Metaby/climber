@@ -23,13 +23,6 @@ test("stale check: only older sidecar builds are restarted", async () => {
   assert.equal(isOlder("83190cbb77e3", "1797962000000-bbb"), true);
 });
 
-test("version label: the release number with the build's UTC time and content hash", async () => {
-  const { versionLabel } = await import("../client.js");
-  assert.equal(versionLabel("0.5.0", "1798213444662-a73e976c20"), "0.5.0+20261225.1544-a73e97");
-  assert.equal(versionLabel("0.5.0", "dev"), "0.5.0+dev");
-  assert.equal(versionLabel("0.5.0", undefined), "0.5.0");
-});
-
 test("qr: pairing links encode into a valid symbol size", async () => {
   const { qrMatrix, qrSvg } = await import("../qr.js");
   const m = qrMatrix("https://climber.example.com/#pair=" + "ab".repeat(24));

@@ -2,13 +2,14 @@ import * as vscode from "vscode";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { SidecarClient, LOG_FILE, PROTOCOL, isOlder, versionLabel } from "./client.js";
+import { SidecarClient, LOG_FILE, PROTOCOL } from "./client.js";
 import { chatHtml, newNonce, ALLOWED_RPC, ALLOWED_WEBVIEW_MESSAGES } from "./webview.js";
 import { PairingPanel } from "./pairing.js";
 import { VERSION } from "./version.js";
 import { StatusView } from "./statusView.js";
 import { openRelayConfig, RelayConfigFs } from "./relayConfig.js";
 import { BelayDraftFs, offerBelay } from "./belay.js";
+import { localeArgs, systemTimeFormat, type TimeFormat } from "./timeFormat.js";
 
 const VIEW_TYPE = "climber.chat";
 let client: SidecarClient;
@@ -17,10 +18,13 @@ let statusItem: vscode.StatusBarItem;
 let sessionsView: SessionsProvider;
 let statusView: StatusView;
 let ctx: vscode.ExtensionContext;
+/** The system's date and time format (region settings), read once at activation. */
+let timeFormat: TimeFormat = {};
+const fmt = () => localeArgs(timeFormat);
 /** BELAY.md proposals as editor tabs (saving one writes BELAY.md). */
 const belayFs = new BelayDraftFs((m, p) => client.call(m, p));
 
-const log = (s: string) => output?.appendLine(`[${new Date().toLocaleTimeString()}] ${s}`);
+const log = (s: string) => output?.appendLine(`[${new Date().toLocaleTimeString(fmt()[0], fmt()[1])}] ${s}`);
 const workspaceRoots = () => (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
 
 // ------------------------------------------------------------------ chat tab
@@ -43,7 +47,7 @@ class ChatPanel {
       cssUri: w.asWebviewUri(vscode.Uri.joinPath(media, "chat.css")).toString(),
       uiUri: w.asWebviewUri(vscode.Uri.joinPath(media, "chat-ui.js")).toString(),
       hostUri: w.asWebviewUri(vscode.Uri.joinPath(media, "vscode-host.js")).toString(),
-      build: client.bundledBuild,
+      timeFormat,
     });
     panel.onDidDispose(() => {
       ChatPanel.panels.delete(this);
@@ -318,7 +322,7 @@ class SessionsProvider implements vscode.TreeDataProvider<any> {
     item.contextValue = s.archived ? "archivedSession" : "session";
     const when = new Date(s.updatedAtMs);
     const time = dayGroup(s.updatedAtMs).key === "today" || dayGroup(s.updatedAtMs).key === "yesterday"
-      ? when.toLocaleTimeString([], { timeStyle: "short" }) : when.toLocaleDateString([], { dateStyle: "short" });
+      ? when.toLocaleTimeString(fmt()[0], { timeStyle: "short", ...fmt()[1] }) : when.toLocaleDateString(fmt()[0], { dateStyle: "short" });
     item.description = [waitingText(s), time].filter(Boolean).join(" · "); // the model is in the tooltip (it crowded the title out)
     item.tooltip = new vscode.MarkdownString([`**${s.title}**`, waitingText(s) && `_${waitingText(s)}_`, s.model && `Model: ${s.model}`, `\`${s.id}\``, s.workspaceRoot, s.snippet && `> ${s.snippet}`].filter(Boolean).join("\n\n"));
     item.iconPath = s.waiting === "approval" ? new vscode.ThemeIcon("bell-dot", new vscode.ThemeColor("charts.yellow"))
@@ -344,7 +348,7 @@ async function searchChats(): Promise<void> {
     qp.busy = false;
     qp.items = r.sessions.map((x: any) => ({
       id: x.id, label: `$(${x.archived ? "archive" : "comment-discussion"}) ${x.title}`,
-      description: [waitingText(x), new Date(x.updatedAtMs).toLocaleDateString([], { dateStyle: "short" })].filter(Boolean).join(" · "),
+      description: [waitingText(x), new Date(x.updatedAtMs).toLocaleDateString(fmt()[0], { dateStyle: "short" })].filter(Boolean).join(" · "),
       detail: x.snippet || undefined, alwaysShow: true,
     }));
   };
@@ -363,12 +367,7 @@ function connectionText(): string {
 
 function updateStatusBar(ok: boolean, text?: string): void {
   statusItem.text = ok ? `$(pulse) Climber${client.model ? `: ${client.model.label ?? client.model.id}` : ""}` : "$(debug-disconnect) Climber: offline";
-  // The running sidecar can be an older build than the installed one until no chat works.
-  const running = client.runningBuild ?? undefined, bundled = client.bundledBuild;
-  const update = running && bundled !== "dev" && isOlder(running, bundled) ? `\nInstalled ${versionLabel(VERSION, bundled)}: the sidecar switches to it once no chat is working` : "";
-  statusItem.tooltip = ok
-    ? `Climber ${versionLabel(VERSION, running ?? bundled)}${update}${client.model ? `\nModel: ${client.model.id} (${client.model.contextSize} context)` : "\nNo model engine answering"}`
-    : text ?? "sidecar offline";
+  statusItem.tooltip = ok ? `Climber sidecar running${client.model ? `\nModel: ${client.model.id} (${client.model.contextSize} context)` : "\nNo model engine answering"}` : text ?? "sidecar offline";
   statusItem.show();
 }
 
@@ -435,6 +434,7 @@ function sidecarConfig() {
 // ------------------------------------------------------------------ activation
 
 export function activate(context: vscode.ExtensionContext): void {
+  timeFormat = systemTimeFormat();
   ctx = context;
   output = vscode.window.createOutputChannel("Climber");
   statusItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -448,6 +448,7 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     open: (id) => void vscode.commands.executeCommand("climber.openChat", id),
     stopTimer: async (id) => { await client.call("watcher/cancel", { id }); },
+    timeFormat: () => timeFormat,
   });
 
   client.onEvent = (sessionId, ev) => {
@@ -541,7 +542,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("climber.showAudit", async () => {
       try {
         const r = await client.call<any>("audit/list", { limit: 1000 });
-        const text = (r.entries ?? []).map((e: any) => `${new Date(e.at_ms).toLocaleString()}  ${e.kind.padEnd(18)}  ${e.detail}`).join("\n");
+        const text = (r.entries ?? []).map((e: any) => `${new Date(e.at_ms).toLocaleString(fmt()[0], fmt()[1])}  ${e.kind.padEnd(18)}  ${e.detail}`).join("\n");
         const doc = await vscode.workspace.openTextDocument({ content: text || "The audit log is empty.", language: "log" });
         await vscode.window.showTextDocument(doc, { preview: true });
       } catch (e) { vscode.window.showErrorMessage(`Climber: ${(e as Error).message}`); }
