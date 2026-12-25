@@ -87,6 +87,9 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `session/rewind` | `sessionId, itemId, files` | removes that message and everything after it, with `files: true` also puts files back; `{text, restored, kept}`; refused while the agent works |
 | `hooks/list` | | `{hooks: [{event, run, match?, files?, workspace?, retry?}], problems}` |
 | `memory/get`, `memory/set` | `content` | the shared memory file |
+| `config/get` | `which` (`"local"` \| `"relay"`) | a config file as text, comments kept: `{which, path, text, hash, exists}`; `"relay"` goes through the relay |
+| `config/check` | `which, text` | `{ok, warnings}`, or an error that says what is wrong |
+| `config/set` | `which, text, baseHash?` | checked first (an invalid file is never written), refused if the file changed since `baseHash`, the old file kept as `<file>.bak-<time>` (last ten); `{hash, backup, applied: "now" \| "when-idle" \| "restart", restartNeeded?, warnings?, note}`. Local: the sidecar restarts onto it once no chat works. Relay: engines, switch hook, side model and MCP servers apply live once no chat works; `port`/`dataFile` need a relay restart |
 | `audit/list` | `limit?` | |
 | `pairing/issue`, `devices/list`, `devices/revoke` | | editor only |
 
@@ -124,12 +127,13 @@ dropped). JSON messages:
 - relay → sidecar: `relay-hello {version, protocol}`; `forward {requestId, method, params}` (a
   device request: the sidecar runs it like an editor request, with device rules, and answers
   `forward-result {requestId, result | error}`); `api-result {requestId, result | error}`;
-  `model-switched {name}`.
+  `model-switched {name}`; `relay-config-changed` (engines may have changed: refresh the model list).
 - sidecar → relay: `event {sessionId, event}` (broadcast to devices; approvals and questions
   trigger Web Push); `api {requestId, method, params}` for relay services: `relay/key`, `relay/version`,
   `sessions/register`, `history/put|list|get|delete`, `memory/get|set`, `journal/append`,
   `audit/append|list`, `mcp/tools|call`, `models/list|switch`, `pair/issue`, `devices/list|revoke`,
-  `push/send`. On the LAN the same calls work as `POST /api {method, params}`.
+  `push/send`, `config/get|check|set` (the relay config, see the RPC table; `by` names who saves).
+  On the LAN the same calls work as `POST /api {method, params}`.
 
 Model gateway (OpenAI-compatible, LAN or `x-climber-key`; a chat request may carry `x-climber-thinking: <level>`, which the relay turns into that engine's configured request fields, or the default level's): `/gateway/v1/*` (the active engine),
 `/gateway/props`, `/gateway/side/v1/*` (the side model), `/gateway/models`.
@@ -144,6 +148,8 @@ Model gateway (OpenAI-compatible, LAN or `x-climber-key`; a chat request may car
   `unpaired`.
 - Devices may call the session methods above except editor-only ones, and only for folders an
   editor window has open (or, with `runWithoutVsCode`, folders an editor has opened before).
+- `config/get|check|set` with `which: "relay"` are answered by the relay itself (also while no
+  laptop is online); `which: "local"` goes to the laptop like any other request.
 - HTTP with header `x-climber-device: <secret>`: `/me`, `/history`, `/history/<id>` (read-only
   mirror while the laptop is offline), `POST /push/subscribe`; `/vapid` for the push key.
 - Close codes: 4401 not paired / revoked, 4426 protocol mismatch.

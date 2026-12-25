@@ -17,6 +17,8 @@ import { Watchers } from "./watchers.js";
 import { Snapshots } from "./snapshots.js";
 import { hookLabel, HOOK_EVENTS, normalizeHooks } from "./hooks.js";
 import { MIN_PROTOCOL, PROTOCOL } from "./protocol.js";
+import { CONFIG_FILE } from "./config.js";
+import { ConfigAccess, configWhich } from "./configEdit.js";
 
 export interface RpcRequest { id?: number | string; method: string; params?: Record<string, any>; }
 
@@ -78,6 +80,10 @@ export interface SidecarOptions {
   relayProblem?: () => string | null;
   /** Diagnostics log (window connects/disconnects with their folders). */
   log?: (...a: unknown[]) => void;
+  /** The laptop's config file for /config-local (default: CLIMBER_CONFIG or ~/.climber/config.json). */
+  configFile?: string;
+  /** A valid local config was saved from Climber: restart onto it once no chat works. */
+  onConfigSaved?: () => void;
 }
 
 export interface Sidecar {
@@ -208,8 +214,14 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   for (const x of hookProblems) opts.log?.(`config: ${x}`);
 
   const snapshots = new Snapshots(join(opts.dataDir, "snapshots"));
+  const configs = new ConfigAccess({
+    file: opts.configFile ?? CONFIG_FILE, relay,
+    onLocalSaved: () => opts.onConfigSaved?.(),
+    audit: (kind, detail) => { if (relay) void relay.audit(kind, detail).catch(() => {}); },
+  });
+
   const agent = new Agent({
-    store, approvals, journal, emit, memory, getLlm, relay, watchers, snapshots, hooks,
+    store, approvals, journal, emit, memory, getLlm, relay, watchers, snapshots, hooks, configs,
     isWorkspaceOpen: isOpen,
     sideModel: opts.sideModel, compactionPct: opts.compactionPct,
     maxParallelSubagents: opts.maxParallelSubagents, retryBaseMs: opts.retryBaseMs,
@@ -293,6 +305,13 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         return { version: opts.version, build: opts.build, protocol: PROTOCOL, model, relayProblem: opts.relayProblem?.() ?? null };
       }
       case "sidecar/shutdown": vscodeOnly(client, "the sidecar is restarted"); setTimeout(() => shutdown(), 50); return { ok: true };
+      // Climber's own config files (/config-local, /config-relay): VS Code and paired devices edit both.
+      case "config/get": return configs.get(configWhich(p.which));
+      case "config/check": return { ok: true, ...(await configs.check(configWhich(p.which), String(p.text ?? ""))) };
+      case "config/set": {
+        const by = client.kind === "relay" ? "a device" : client.kind === "vscode" ? "VS Code" : client.kind;
+        return configs.set(configWhich(p.which), String(p.text ?? ""), typeof p.baseHash === "string" && p.baseHash ? p.baseHash : undefined, by);
+      }
       case "clients/list": {
         // Diagnostics: who is connected (e.g. why devices see no open folder).
         return {

@@ -120,12 +120,18 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
 - Every applied edit keeps a snapshot for Undo and rewind (laptop, 7 days). A rewind puts back only
   files that nobody else changed since; effects of shell commands stay.
 - Climber's own settings (`~/.climber`) are never changed without asking, also with scope "computer" in auto mode.
+- `/config-local` and `/config-relay` open the laptop's and the workstation relay's config for
+  editing (VS Code: an editor tab; the device: an editor, also from its menu, and the relay's works
+  with the laptop offline). Saving checks the file first and keeps a backup; the laptop's sidecar
+  restarts onto a new config, and the relay applies one live, once no chat is working. The agent
+  reads both with secrets masked (`read_config`) and proposes changes (`edit_config`) that always
+  ask you, also in allow-all mode.
 - The relay key travels in the `x-climber-key` header; the parts check each other's protocol
   number (`docs/PROTOCOL.md`).
 
 ## Slash commands
 
-`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/status` `/timer every 5m for 2h <task>` `/watchers` `/hooks` `/audit` `/version` `/id` `/think [level]` `/auto` `/allowall` `/manual` `/scope [project|computer]`
+`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/config-local` `/config-relay` `/status` `/timer every 5m for 2h <task>` `/watchers` `/hooks` `/audit` `/version` `/id` `/think [level]` `/auto` `/allowall` `/manual` `/scope [project|computer]`
 — type `/` for suggestions with explanations, or tap the command hint under the input for the list.
 
 ## Repository

@@ -147,7 +147,11 @@
       },
       {
         "command": "climber.openConfig",
-        "title": "Climber: Open Config"
+        "title": "Climber: Open Local Config"
+      },
+      {
+        "command": "climber.openRelayConfig",
+        "title": "Climber: Open Relay Config"
       },
       {
         "command": "climber.deleteSession",
@@ -212,6 +216,11 @@
           "command": "climber.openConfig",
           "when": "view == climber.sessions",
           "group": "overflow@3"
+        },
+        {
+          "command": "climber.openRelayConfig",
+          "when": "view == climber.sessions",
+          "group": "overflow@4"
         }
       ],
       "webview/context": [
@@ -307,7 +316,7 @@
         "climber.configFile": {
           "type": "string",
           "default": "",
-          "description": "Climber's configuration file (models, relay, side model, shell). Empty: ~/.climber/config.json. Edit it with \"Climber: Open Config\"."
+          "description": "Climber's configuration file (models, relay, side model, shell). Empty: ~/.climber/config.json. Edit it with \"Climber: Open Local Config\" or /config-local."
         },
         "climber.nodePath": {
           "type": "string",

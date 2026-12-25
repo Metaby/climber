@@ -15,7 +15,7 @@ export const ALLOWED_RPC = [
 ] as const;
 
 /** Extension-handled webview messages. */
-export const ALLOWED_WEBVIEW_MESSAGES = ["ready", "rpc", "create-session", "open-diff", "meta", "show-sessions", "hunks", "model-switched"] as const;
+export const ALLOWED_WEBVIEW_MESSAGES = ["ready", "rpc", "create-session", "open-diff", "meta", "show-sessions", "open-config", "hunks", "model-switched"] as const;
 
 export function chatHtml(opts: { nonce: string; cspSource: string; cssUri: string; uiUri: string; hostUri: string }): string {
   const { nonce, cspSource } = opts;

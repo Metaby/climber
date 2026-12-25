@@ -4,13 +4,15 @@
 // Configuration: ~/.climber/config.json.
 import { homedir, hostname, userInfo } from "node:os";
 import { join } from "node:path";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, openSync, readFileSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { createSidecar, listenOnPipe, type Client } from "./server.js";
 import { acquireSingleton, releaseSingleton } from "./singleton.js";
 import { DialOut } from "./dialout.js";
 import { RelayClient } from "./relayClient.js";
 import { CONFIG_FILE, loadConfig } from "./config.js";
+import { checkLocalConfigText } from "./configEdit.js";
 import { modelAccess } from "./connect.js";
 import { setShell } from "./shell.js";
 import { PROTOCOL } from "./protocol.js";
@@ -33,6 +35,8 @@ export async function main(): Promise<void> {
   }
 
   const cfg = loadConfig();
+  const readText = () => { try { return readFileSync(CONFIG_FILE, "utf8"); } catch { return ""; } };
+  const startedWith = readText();
   setShell(cfg.shell);
   if (!cfg.relay && !cfg.models?.length) log(`no models configured: edit ${CONFIG_FILE} (VS Code: "Climber: Open Config")`);
   const relay = cfg.relay ? new RelayClient(cfg.relay.url ?? null) : null;
@@ -41,18 +45,55 @@ export async function main(): Promise<void> {
   let exiting = false;
   let relayProblem: string | null = null;
   let dial: DialOut | null = null;
+  /** Start a fresh sidecar once this one is gone (the config changed). */
+  let respawn = false;
   const exit = () => {
     if (exiting) return;
     exiting = true;
-    log("no VS Code window left (or shutdown requested): pausing and exiting");
+    log(respawn ? "restarting with the changed config" : "no VS Code window left (or shutdown requested): pausing and exiting");
     sidecar.store.flush();
     releaseSingleton(DATA_DIR);
     dial?.stop();
+    unwatchFile(CONFIG_FILE);
+    const finish = () => {
+      if (respawn) {
+        respawn = false;
+        // Same runtime, entry and environment (the extension's CLIMBER_CONFIG, ELECTRON_RUN_AS_NODE), same log.
+        try {
+          const out = openSync(join(DATA_DIR, "sidecar.log"), "a");
+          spawn(process.execPath, process.argv.slice(1), { detached: true, windowsHide: true, stdio: ["ignore", out, out], env: process.env, cwd: process.cwd() }).unref();
+        } catch (e) { log(`could not start the new sidecar: ${(e as Error).message}`); }
+      }
+      process.exit(0);
+    };
     // Let the pipe server and sockets finish closing before exiting (libuv asserts otherwise).
-    const done = () => setImmediate(() => process.exit(0));
+    const done = () => setImmediate(finish);
     try { sidecar.server.close(done); } catch { done(); }
-    setTimeout(() => process.exit(0), 2000).unref();
+    setTimeout(finish, 2000).unref();
   };
+
+  // The config is read once, at the start: after a change (saved from Climber, or in an editor) the
+  // sidecar restarts onto it, but never while a chat is working. An invalid file is not applied.
+  let restartTimer: NodeJS.Timeout | null = null;
+  const restartWhenIdle = () => {
+    if (restartTimer || exiting) return;
+    log("the config changed: the sidecar restarts once no chat is working");
+    restartTimer = setInterval(() => {
+      if (sidecar.store.all().some((s) => sidecar.agent.isBusy(s.id))) return;
+      clearInterval(restartTimer!); restartTimer = null;
+      respawn = true;
+      exit();
+    }, 2000);
+  };
+  let lastSeen = startedWith;
+  watchFile(CONFIG_FILE, { interval: 2000 }, () => {
+    const text = readText();
+    if (text === lastSeen) return;
+    lastSeen = text;
+    if (text === startedWith) return;
+    try { checkLocalConfigText(text); } catch (e) { log(`${CONFIG_FILE} is not valid, keeping the current settings: ${(e as Error).message}`); return; }
+    restartWhenIdle();
+  });
 
   const sidecar = createSidecar({
     dataDir: DATA_DIR,
@@ -71,6 +112,8 @@ export async function main(): Promise<void> {
     relayProblem: () => relayProblem,
     runWithoutEditor: cfg.runWithoutVsCode === true,
     workspaces: Array.isArray(cfg.workspaces) ? cfg.workspaces.filter((w) => typeof w === "string") : undefined,
+    configFile: CONFIG_FILE,
+    onConfigSaved: () => restartWhenIdle(),
   });
   await listenOnPipe(sidecar, PIPE);
   log(`climber sidecar ${VERSION} (${BUILD}) listening on ${PIPE}, data in ${DATA_DIR}, config ${CONFIG_FILE}`);
@@ -129,6 +172,7 @@ export async function main(): Promise<void> {
         try { msg = JSON.parse(text); } catch { return; }
         if (relay.handleMessage(msg as any)) return;
         if (msg.type === "model-switched") { log(`model switched to ${msg.name}`); access.invalidate(); return; }
+        if (msg.type === "relay-config-changed") { log("the relay config changed"); access.invalidate(); return; }
         const client = relayClients.get(ws);
         if (msg.type !== "forward" || !msg.requestId || !msg.method || !client) return;
         sidecar.handle(client, { id: msg.requestId, method: msg.method, params: msg.params ?? {} }).then(

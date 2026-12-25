@@ -41,7 +41,14 @@ export class Gateway {
   busy: () => number = () => 0;
   onSwitched: (name: string) => void = () => {};
 
-  constructor(private readonly cfg: RelayConfig["models"], private readonly fetchFn: typeof fetch = fetch) {}
+  constructor(private cfg: RelayConfig["models"], private readonly fetchFn: typeof fetch = fetch) {}
+
+  /** New engines, switch hook and side model (relay config edited): takes effect with the next request. */
+  reconfigure(cfg: RelayConfig["models"]): void {
+    this.cfg = cfg;
+    this.cache = null;
+    if (this.preferred && !cfg.engines.some((e) => e.name === this.preferred)) this.preferred = null;
+  }
 
   private async probe(e: EngineConfig): Promise<{ up: boolean; id: string | null; ctx?: number; vision?: boolean }> {
     try {

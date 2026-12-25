@@ -299,6 +299,10 @@
   }
   function closeDrawer() { $("drawer").classList.remove("open"); $("scrim").classList.remove("show"); }
   $("scrim").onclick = closeDrawer;
+  // Climber's config files: the relay's works with the laptop offline too (the relay answers it).
+  for (const which of ["local", "relay"]) {
+    $("cfg-" + which).onclick = () => { closeDrawer(); ui.configEditor(which).catch((e) => ui.notice(String(e.message || e), "error")); };
+  }
 
   // ---- Web Push (VAPID key from the relay; approvals arrive as notifications)
   async function enablePush() {

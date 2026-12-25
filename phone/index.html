@@ -42,6 +42,8 @@
   @media (prefers-reduced-motion: reduce) { #drawer .item.status.live { animation: none; } }
   #drawer .item.waiting .s { color: var(--warn); }
   #drawer .foot { padding: 10px 14px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+  #drawer .cfgbar { display: flex; gap: 8px; padding: 8px 14px; border-top: 1px solid var(--border); }
+  #drawer .cfgbar .c-btn { flex: 1; font-size: 12.5px; padding: 6px 8px; }
   #list .ws.warn { display: block; color: var(--warn); text-transform: none; letter-spacing: 0; font-size: 12px; line-height: 1.4; padding: 10px 14px; }
   #drawer .foot .reload { font: inherit; color: var(--warn); background: none; border: 1px solid var(--warn); border-radius: 8px; padding: 6px 10px; cursor: pointer; }
   #scrim { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 9; display: none; }
@@ -62,6 +64,7 @@
 <nav id="drawer">
   <div class="top"><span id="dlogo"></span><span>Climber</span></div>
   <div class="list" id="list"></div>
+  <div class="cfgbar"><button class="c-btn" id="cfg-local" title="The laptop's Climber config (/config-local)">Local config</button><button class="c-btn" id="cfg-relay" title="The relay's config on the workstation (/config-relay)">Relay config</button></div>
   <div class="foot" id="foot">laptop: …</div>
 </nav>
 <div id="scrim"></div>

@@ -7,6 +7,7 @@ import { chatHtml, newNonce, ALLOWED_RPC, ALLOWED_WEBVIEW_MESSAGES } from "./web
 import { PairingPanel } from "./pairing.js";
 import { VERSION } from "./version.js";
 import { StatusView } from "./statusView.js";
+import { openRelayConfig, RelayConfigFs } from "./relayConfig.js";
 
 const VIEW_TYPE = "climber.chat";
 let client: SidecarClient;
@@ -115,6 +116,7 @@ class ChatPanel {
       case "open-diff": await openDiff(m.approval); return;
       case "hunks": if (typeof m.approvalId === "string" && Array.isArray(m.mask)) setHunkMask(m.approvalId, m.mask.map(Boolean), this); return;
       case "show-sessions": void vscode.commands.executeCommand("workbench.view.extension.climber"); return;
+      case "open-config": void (m.which === "relay" ? openRelayConfig() : openConfig()); return;
       case "model-switched": {
         const r = m.result ?? {};
         const t = r.test ?? {};
@@ -583,13 +585,15 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("climber.showLog", showLog),
     vscode.commands.registerCommand("climber.openConfig", openConfig),
+    vscode.commands.registerCommand("climber.openRelayConfig", openRelayConfig),
+    vscode.workspace.registerFileSystemProvider(RelayConfigFs.scheme, new RelayConfigFs((m, p) => client.call(m, p)), { isCaseSensitive: true }),
     vscode.workspace.onDidSaveTextDocument(async (doc) => {
-      if (doc.uri.fsPath.toLowerCase() !== configFilePath().toLowerCase()) return;
-      const pick = await vscode.window.showInformationMessage("Climber: restart the sidecar to apply the new configuration?", "Restart now", "Later");
-      if (pick === "Restart now") {
-        try { await client.restart(); vscode.window.showInformationMessage("Climber sidecar restarted."); }
-        catch (e) { vscode.window.showErrorMessage(`Climber: ${(e as Error).message}`); }
-      }
+      // The sidecar watches its config and restarts onto a valid change once no chat is working.
+      if (doc.uri.scheme !== "file" || doc.uri.fsPath.toLowerCase() !== configFilePath().toLowerCase()) return;
+      const r = await client.call<{ warnings?: string[] }>("config/check", { which: "local", text: doc.getText() }).catch((e: Error) => ({ error: e.message }));
+      if ("error" in r) { void vscode.window.showErrorMessage(`Climber: the config is not valid, so the sidecar keeps its current settings: ${r.error}`); return; }
+      const notes = r.warnings?.length ? ` Note: ${r.warnings.join("; ")}.` : "";
+      void vscode.window.showInformationMessage(`Climber: config saved. The sidecar restarts with it once no chat is working.${notes}`);
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => { void client.call("initialize", { clientVersion: VERSION, protocol: PROTOCOL, kind: "vscode", workspaces: workspaceRoots() }).catch(() => {}); }),
     { dispose: () => client.dispose() },

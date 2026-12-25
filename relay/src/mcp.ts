@@ -42,7 +42,22 @@ export class McpRegistry {
   private tools = new Map<string, GatewayTool[]>();
   private instructions = new Map<string, string>();
 
-  constructor(private readonly servers: McpServerConfig[] = []) {}
+  constructor(private servers: McpServerConfig[] = []) {}
+
+  /**
+   * New tool servers (relay config edited). Servers whose settings changed or that were removed are
+   * stopped; unchanged ones keep running. Called only while no chat is working.
+   */
+  reconfigure(servers: McpServerConfig[]): void {
+    const next = new Map(servers.map((s) => [s.id, JSON.stringify(s)]));
+    for (const old of this.servers) {
+      if (next.get(old.id) === JSON.stringify(old)) continue;
+      const c = this.clients.get(old.id);
+      if (c) { c.onExit = () => {}; try { c.stop(); } catch { /* gone */ } }
+      this.clients.delete(old.id); this.tools.delete(old.id); this.instructions.delete(old.id);
+    }
+    this.servers = servers;
+  }
 
   private enabledFor(s: McpServerConfig, model: string): boolean {
     return !s.models?.length || s.models.includes(model) || model === "*";

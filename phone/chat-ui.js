@@ -19,6 +19,8 @@
     { name: "/model", desc: "See the available models and switch to another one." },
     { name: "/belay", desc: "Show the instructions and context files the agent has loaded." },
     { name: "/memory", desc: "View and edit the memory shared by all workspaces." },
+    { name: "/config-local", desc: "View and edit the laptop's Climber config (relay, models, side model, shell, hooks)." },
+    { name: "/config-relay", desc: "View and edit the relay's config on the workstation (engines, thinking levels, switch hook, MCP servers)." },
     { name: "/status", desc: "Show this chat's status history and its running status timers." },
     { name: "/timer", arg: "every 5m for 2h <task>", desc: "Repeating status check: each result goes to the status panel, not the chat. Alone: list; /timer stop <id>." },
     { name: "/watchers", desc: "List this chat's timers and watchers." },
@@ -496,7 +498,7 @@
       };
       yes.onclick = () => answer(true); no.onclick = () => answer(false);
       btns.append(yes, no);
-      if (ap.kind === "edit" && host.openDiff) { const d = h("button", "c-btn", "Open diff"); d.onclick = () => host.openDiff(ap); btns.appendChild(d); }
+      if (ap.kind === "edit" && ap.path && host.openDiff) { const d = h("button", "c-btn", "Open diff"); d.onclick = () => host.openDiff(ap); btns.appendChild(d); }
       const exp = h("span", "exp"); btns.appendChild(exp);
       const tick = () => {
         const left = Math.max(0, ap.expiresAtMs - Date.now());
@@ -952,6 +954,66 @@
       document.body.appendChild(ov);
     }
 
+    /**
+     * Full-screen editor for one of Climber's config files (the device; VS Code opens an editor tab).
+     * The file comes as text with its comments; saving checks it first: a mistake keeps the editor
+     * open with the reason, nothing is written.
+     */
+    async function configEditor(which) {
+      const relayFile = which === "relay";
+      let cur = await host.rpc("config/get", { which });
+      let saved = cur.text;
+      const ov = h("div", "c-overlay c-config-ov"); const sh = h("div", "c-sheet c-config");
+      const head = h("h3", null, relayFile ? "Relay config (workstation)" : "Local config (laptop)");
+      head.appendChild(h("span", "path", cur.path || ""));
+      const area = h("textarea");
+      area.value = cur.text || (cur.exists ? "" : "{\n}\n");
+      area.spellcheck = false; area.wrap = "off";
+      for (const a of ["autocapitalize", "autocomplete", "autocorrect"]) area.setAttribute(a, "off");
+      const msg = h("div", "c-config-msg", relayFile
+        ? "Checked before it is saved; applies once no chat is working. The old file is kept as a backup."
+        : "Checked before it is saved; the laptop's sidecar restarts with it once no chat is working. The old file is kept as a backup.");
+      const say = (text, kind) => { msg.textContent = text; msg.className = "c-config-msg" + (kind ? " " + kind : ""); };
+      const dirty = () => area.value !== saved;
+      let warned = false;
+      const shut = () => {
+        if (dirty() && !warned) { warned = true; say("Unsaved changes: Close again to discard them.", "warn"); return; }
+        ov.remove();
+      };
+      const btns = h("div", "btns");
+      const reload = h("button", "c-btn", "Reload");
+      const close = h("button", "c-btn", "Close");
+      const save = h("button", "c-btn primary", "Save");
+      reload.onclick = async () => {
+        if (dirty() && !warned) { warned = true; say("Unsaved changes: Reload again to discard them.", "warn"); return; }
+        try { cur = await host.rpc("config/get", { which }); area.value = saved = cur.text; warned = false; say("Reloaded.", ""); }
+        catch (e) { say(String(e.message || e), "error"); }
+      };
+      const doSave = async () => {
+        if (save.disabled) return;
+        save.disabled = true; say("Checking and saving…", "");
+        try {
+          const text = area.value;
+          const r = await host.rpc("config/set", { which, text, baseHash: cur.hash });
+          cur = Object.assign({}, cur, { hash: r.hash, text }); saved = text; warned = false;
+          say(r.note || "Saved.", "ok");
+        } catch (e) { say(String(e.message || e), "error"); }
+        finally { save.disabled = false; }
+      };
+      save.onclick = doSave; close.onclick = shut;
+      area.addEventListener("input", () => { warned = false; });
+      area.addEventListener("keydown", (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); void doSave(); }
+        else if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); area.setRangeText("  ", area.selectionStart, area.selectionEnd, "end"); }
+        else if (e.key === "Escape") { e.preventDefault(); shut(); }
+      });
+      btns.append(reload, h("span", "grow"), close, save);
+      sh.append(head, area, msg, btns); ov.appendChild(sh);
+      ov.onclick = (e) => { if (e.target === ov) shut(); };
+      document.body.appendChild(ov);
+      area.focus();
+    }
+
     async function slash(text) {
       const [cmd, ...rest] = text.trim().split(/\s+/);
       const args = rest.join(" ");
@@ -1083,6 +1145,12 @@
         case "/audit": {
           const r = await host.rpc("audit/list", { limit: 300 });
           sheet("Audit log (workstation)", (r.entries || []).map((e) => `${new Date(e.at_ms).toLocaleString()}  ${e.kind}  ${e.detail}`).join("\n") || "Empty.", false);
+          return;
+        }
+        case "/config-local": case "/config-relay": {
+          const which = cmd === "/config-relay" ? "relay" : "local";
+          if (host.openConfig) host.openConfig(which); // VS Code: an editor tab
+          else await configEditor(which);
           return;
         }
         case "/memory": {
@@ -1256,7 +1324,7 @@
 
     /** Number on the logo: chats waiting for the user (approval or question); 0 hides it. */
     function setBadge(n, tip) { badge.hidden = !n; badge.textContent = n > 9 ? "9+" : String(n || ""); brand.title = n ? `Sessions: ${tip || n + " waiting for you"}` : "Sessions"; }
-    const api = { open, openSnapshot, event, setConnection, setHunks, setBadge, notice: localNotice, focus: () => input.focus(), get sessionId() { return st.sessionId; }, get meta() { return st.meta; }, get readOnly() { return st.readOnly; }, sheet };
+    const api = { open, openSnapshot, event, setConnection, setHunks, setBadge, notice: localNotice, focus: () => input.focus(), get sessionId() { return st.sessionId; }, get meta() { return st.meta; }, get readOnly() { return st.readOnly; }, sheet, configEditor };
     return api;
   }
 

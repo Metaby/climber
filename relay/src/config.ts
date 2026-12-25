@@ -146,7 +146,12 @@ export function normalizeRelayConfig(raw: any): RelayConfig {
   };
 }
 
-export function loadRelayConfig(path = process.env.CLIMBER_RELAY_CONFIG ?? "relay.config.json"): RelayConfig {
+/** Where the relay's config file is (CLIMBER_RELAY_CONFIG, else relay.config.json in the working directory). */
+export function relayConfigPath(path = process.env.CLIMBER_RELAY_CONFIG ?? "relay.config.json"): string {
+  return resolve(path);
+}
+
+export function loadRelayConfig(path = relayConfigPath()): RelayConfig {
   const file = resolve(path);
   if (!existsSync(file)) {
     console.warn(`no relay config at ${file}: running without engines or tools (see relay.config.example.jsonc)`);

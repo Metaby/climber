@@ -221,3 +221,12 @@
   timers with Stop, earlier entries on demand) and lists chats with a running timer or a status from
   the last 24 hours. A percentage is progress only at the start of a status line (or the agent's
   explicit `progress`), so "humidity 87%" is not a bar.
+- Configuration from Climber itself: `/config-local` (the laptop's config) and `/config-relay`
+  (the relay's config on the workstation) open the whole file as text, comments included: an
+  editor tab in VS Code, an editor on the device (also from its menu; the relay's works with the
+  laptop offline). VS Code and paired devices may both edit. Saving checks the file first, refuses a
+  file that changed meanwhile, and keeps the previous version as a backup. The sidecar restarts
+  onto a new local config, and the relay applies a new one live (engines, switch hook, side model,
+  MCP servers), but only once no chat is working. The agent reads both with secret values masked
+  and proposes edits as a diff that a human approves every time, also in allow-all mode; it cannot
+  change masked values.

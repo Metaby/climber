@@ -20,6 +20,7 @@
     openDiff: (approval) => vscode.postMessage({ type: "open-diff", approval }),
     onMeta: (meta) => vscode.postMessage({ type: "meta", meta }),
     onLogo: () => vscode.postMessage({ type: "show-sessions" }),
+    openConfig: (which) => vscode.postMessage({ type: "open-config", which }),
     onModelSwitched: (r) => vscode.postMessage({ type: "model-switched", result: r }),
     onHunks: (approvalId, mask) => vscode.postMessage({ type: "hunks", approvalId, mask }),
   });

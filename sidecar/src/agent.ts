@@ -12,6 +12,8 @@ import { MIN_STATUS_EVERY_MS, type Watch, type Watchers, type WatchKind } from "
 import { captureWindow, classifyWindow, classifyWindowFull, listWindows } from "./screenshot.js";
 import type { RelayClient } from "./relayClient.js";
 import { hash, type Snapshot, type Snapshots } from "./snapshots.js";
+import { configLabel, configWhich, editConfigText, maskSecrets, MASK, type ConfigAccess } from "./configEdit.js";
+import { lineDiff } from "./diff.js";
 import { clipOutput, hookLabel, hooksFor, matchesFile, runHook, type Hook, type HookEvent, type HookResult, type HookSet } from "./hooks.js";
 
 export interface SessionStatus {
@@ -58,6 +60,8 @@ export interface AgentDeps {
   hooks?: HookSet;
   /** First retry delay when the workstation is unreachable (doubles, capped at 30 s). */
   retryBaseMs?: number;
+  /** Climber's config files (read_config, edit_config). */
+  configs?: ConfigAccess;
 }
 
 /** What a rewind does to one file: put it back, delete it (it was created since), or leave it. */
@@ -1194,6 +1198,45 @@ export class Agent {
               forceManual: ["reads a chat from another project"],
             },
             execute,
+          };
+        }));
+    }
+
+    // Climber's own config files: read with secrets masked; every change is a human decision (also in
+    // allow-all mode and for timers), checked before it is saved.
+    const configs = this.d.configs;
+    if (kind !== "subagent" && configs) {
+      const whichProp = { type: "string", enum: ["local", "relay"], description: '"local": the laptop\'s config; "relay": the workstation relay\'s config' };
+      tools.push(fn("read_config", `Read Climber's own configuration. "local" is the laptop's config (~/.climber/config.json: relay address, models, side model, shell, hooks, limits); "relay" is the workstation relay's config (relay.config.json: model engines with their context sizes and thinking levels, the switch hook, the side model, MCP tool servers). Secret values (API keys, tokens, passwords) show as ${MASK}. Use it when the user asks about the configuration or wants it changed; change it with edit_config, never with write_file or run_shell.`,
+        { which: whichProp }, ["which"],
+        (a) => ({ execute: async () => {
+          const w = configWhich(a.which);
+          const c = await configs.get(w);
+          const text = c.exists ? maskSecrets(c.text) : "(the file does not exist yet)";
+          return { result: `${c.path}\n\n${text}`, summary: `${configLabel(w)} · ${c.text.split("\n").length} lines` };
+        } })));
+      tools.push(fn("edit_config", `Propose a change to Climber's configuration (see read_config). Each edit replaces old_text, which must occur exactly once in the file as read_config shows it, with new_text; keep comments and layout. The user always approves it as a diff (also in allow-all mode), it is checked before it is saved, and the old file is kept as a backup. Values shown as ${MASK} cannot be part of an edit: the user changes those with /config-local or /config-relay. Local changes apply when the laptop's sidecar restarts (automatically, once no chat is working); relay changes apply live once no chat is working.`,
+        { which: whichProp, edits: { type: "array", description: "Replacements, applied in order", items: { type: "object", properties: { old_text: { type: "string" }, new_text: { type: "string" } }, required: ["old_text", "new_text"] } } }, ["which", "edits"],
+        async (a) => {
+          const w = configWhich(a.which);
+          const cur = await configs.get(w);
+          const next = editConfigText(cur.text, a.edits);
+          if (next === cur.text) throw new Error("the edits change nothing");
+          await configs.check(w, next);
+          const label = configLabel(w);
+          const reason = "changes Climber's own settings";
+          return {
+            approval: {
+              // No path: there is no workspace file to open a side-by-side diff for; the row shows the diff.
+              kind: "edit", title: `Change the ${label}`, summary: `change the ${label}`,
+              command: `edit_config ${w}`,
+              diff: lineDiff(maskSecrets(cur.text), maskSecrets(next)),
+              forceManual: [reason], always: [reason],
+            },
+            execute: async () => {
+              const r = await configs.set(w, next, cur.hash, `the agent in ${s.id}`);
+              return { result: r.note, summary: `${label} saved${r.applied === "when-idle" ? " · applies when no chat works" : r.applied === "restart" ? " · sidecar restarts when idle" : ""}` };
+            },
           };
         }));
     }

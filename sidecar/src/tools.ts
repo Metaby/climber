@@ -7,6 +7,7 @@ import { globToRegex, runShell, sandboxEnv, shellKind, outsidePaths, isInstallCo
 import { gitApprovalContext } from "./gitinfo.js";
 import { homedir } from "node:os";
 import { CONFIG_FILE } from "./config.js";
+import { maskSecrets } from "./configEdit.js";
 import type { Skill } from "./skills.js";
 
 export class FileConflictError extends Error {}
@@ -178,6 +179,10 @@ function ownSettings(full: string): string[] {
   return inside(join(homedir(), ".climber")) || full.toLowerCase() === resolve(CONFIG_FILE).toLowerCase() ? ["changes Climber's own settings or data"] : [];
 }
 
+/** The laptop's Climber config: read masked, changed only with edit_config (checked, backed up, always approved). */
+const isConfigFile = (full: string) => full.toLowerCase() === resolve(CONFIG_FILE).toLowerCase();
+const CONFIG_HINT = "This is Climber's own config: change it with edit_config (which: \"local\"), not with write_file or edit_file.";
+
 /** The file uses Windows line endings throughout (no lone "\n"). */
 const isCrlf = (s: string) => s.includes("\r\n") && !/(^|[^\r])\n/.test(s);
 const toCrlf = (s: string) => s.replace(/\r?\n/g, "\r\n");
@@ -325,7 +330,8 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
         if (statSync(full).isDirectory()) throw new Error(`${p} is a directory; use list_dir`);
         const raw = readFileSync(full);
         if (isProbablyBinary(raw)) return { result: `${p} is a binary file (${raw.length} bytes)`, summary: `read ${ws.rel(full)} (binary)` };
-        const content = ws.read(p);
+        const own = isConfigFile(full);
+        const content = own ? maskSecrets(ws.read(p)) : ws.read(p);
         const lines = content.split(/\r?\n/);
         const offset = Math.max(1, Number(args.offset) || 1);
         const limit = Math.max(1, Math.min(Number(args.limit) || 2000, 5000));
@@ -333,6 +339,7 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
         const width = String(offset + slice.length).length;
         let text = slice.map((l, i) => `${String(offset + i).padStart(width)}\t${l}`).join("\n");
         if (offset - 1 + limit < lines.length) text += `\n… (${lines.length} lines total; continue with offset ${offset + limit})`;
+        if (own) text += `\n\n(Secret values show as •••. ${CONFIG_HINT})`;
         return { result: clip(text), summary: `read ${ws.rel(full)} (${lines.length} lines)` };
       } };
     }
@@ -379,6 +386,7 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
     case "write_file": {
       const p = str(args.path, "path");
       const full = ws.resolve(p);
+      if (isConfigFile(full)) throw new Error(CONFIG_HINT);
       const old = ws.checkFresh(full);
       // The model writes "\n"; an existing Windows file keeps its line endings.
       const content = old !== null && isCrlf(old) ? toCrlf(str(args.content, "content")) : str(args.content, "content");
@@ -402,6 +410,7 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
       let oldStr = str(args.old_string, "old_string");
       let newStr = str(args.new_string, "new_string");
       const full = ws.resolve(p);
+      if (isConfigFile(full)) throw new Error(CONFIG_HINT);
       if (!existsSync(full)) throw new Error(`${p} does not exist; use write_file to create it`);
       const current = ws.checkFresh(full)!;
       if (oldStr === newStr) throw new Error("old_string and new_string are identical");

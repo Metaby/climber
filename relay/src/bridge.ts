@@ -26,6 +26,8 @@ export class Bridge {
   private readonly busy = new Map<string, WebSocket>();
   /** Relay services the sidecar may call over its socket. */
   api: SidecarApi = async (m) => { throw new Error(`no relay api for ${m}`); };
+  /** The few requests the relay answers for a device itself (the relay config), even with no laptop online. */
+  deviceApi: ((method: string, params: Record<string, any>, deviceId: string) => Promise<unknown>) | null = null;
   /** Hook for session events (Web Push on approvals). */
   onEvent: (sessionId: string, event: any) => void = () => {};
 
@@ -88,6 +90,14 @@ export class Bridge {
     try { msg = JSON.parse(raw); } catch { return; }
     if (msg.type !== "phone-request" || !msg.requestId || !msg.method) return;
     const phone = this.phones.get(phoneId);
+    if (this.deviceApi && msg.params?.which === "relay" && /^config\/(get|check|set)$/.test(msg.method)) {
+      const reply = (r: { result?: unknown; error?: string }) => { if (phone?.ws.readyState === 1) phone.ws.send(JSON.stringify({ type: "phone-result", requestId: msg.requestId, ...r })); };
+      Promise.resolve().then(() => this.deviceApi!(msg.method!, msg.params ?? {}, phone?.deviceId ?? "")).then(
+        (result) => reply({ result }),
+        (err) => reply({ error: err instanceof Error ? err.message : String(err) }),
+      );
+      return;
+    }
     const open = [...this.sidecars.keys()].filter((ws) => ws.readyState === 1);
     if (!open.length) {
       phone?.ws.send(JSON.stringify({ type: "phone-result", requestId: msg.requestId, error: "the laptop is offline (is VS Code open?)" }));

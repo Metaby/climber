@@ -13,12 +13,13 @@ import { WebSocketServer } from "ws";
 import { VERSION } from "./version.js";
 import { pathToFileURL } from "node:url";
 import { readFileSync } from "node:fs";
-import { join, normalize, extname } from "node:path";
+import { basename, join, normalize, extname } from "node:path";
 import { generateKeyPairSync, randomBytes, timingSafeEqual } from "node:crypto";
 import { RelayStore } from "./store.js";
 import { PairingManager } from "./pairing.js";
 import { Gateway } from "./gateway.js";
-import { loadRelayConfig, type RelayConfig } from "./config.js";
+import { loadRelayConfig, relayConfigPath, type RelayConfig } from "./config.js";
+import { checkRelayConfigText, readConfigText, writeConfigText } from "./configFile.js";
 import { McpRegistry } from "./mcp.js";
 import { Bridge } from "./bridge.js";
 import { sendPush } from "./push.js";
@@ -33,6 +34,9 @@ export interface RelayDeps {
   publicUrl?: string;
   /** Treat this address as LAN too (tests). */
   trustLoopback?: boolean;
+  /** The config file (/config-relay edits it) and the config the relay started with. */
+  configFile?: string;
+  config?: RelayConfig;
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -71,7 +75,7 @@ function vapidKeys(store: RelayStore): { privateKeyPem: string; publicKey: strin
 export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServer> & { bridge: Bridge } {
   const { store } = deps;
   const sidecarKey = store.ensureMeta("sidecar_key", () => randomBytes(32).toString("hex"));
-  const publicUrl = deps.publicUrl ?? process.env.CLIMBER_PUBLIC_URL ?? "";
+  let publicUrl = deps.publicUrl ?? process.env.CLIMBER_PUBLIC_URL ?? "";
   const bridge = new Bridge();
   deps.gateway.busy = () => bridge.busyCount();
   deps.gateway.onSwitched = (name) => { store.audit("model-switched", name); bridge.notifySidecar("model-switched", { name }); };
@@ -98,6 +102,57 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
     }));
     return sent;
   }
+
+  // The relay config, edited from Climber (/config-relay, the agent's edit_config): checked before
+  // it is saved; engines, the switch hook, the side model and MCP servers then apply live, once no
+  // chat is working (a turn in progress keeps the tools it started with). Port and data file need
+  // a restart of the relay.
+  let pendingConfig: RelayConfig | null = null;
+  let applyTimer: NodeJS.Timeout | null = null;
+  const applyConfig = (cfg: RelayConfig) => {
+    deps.gateway.reconfigure(cfg.models);
+    deps.mcp.reconfigure(cfg.mcp);
+    publicUrl = cfg.publicUrl ?? process.env.CLIMBER_PUBLIC_URL ?? "";
+    store.audit("relay-config-applied", `${cfg.models.engines.length} engine(s), ${cfg.mcp.length} MCP server(s)`);
+    bridge.notifySidecar("relay-config-changed", {});
+  };
+  const applyWhenIdle = () => {
+    if (applyTimer) return;
+    applyTimer = setInterval(() => {
+      if (bridge.busyCount() || !pendingConfig) return;
+      const cfg = pendingConfig; pendingConfig = null;
+      clearInterval(applyTimer!); applyTimer = null;
+      applyConfig(cfg);
+    }, 3000);
+    applyTimer.unref();
+  };
+  async function configApi(method: string, p: Record<string, any>, by: string): Promise<unknown> {
+    const file = deps.configFile;
+    if (!file) throw new Error("this relay was started without a config file");
+    if (method === "config/get") { const r = readConfigText(file); return { which: "relay", path: file, ...r }; }
+    const text = String(p.text ?? "");
+    const cfg = checkRelayConfigText(text);
+    if (method === "config/check") return { ok: true };
+    const w = writeConfigText(file, text, typeof p.baseHash === "string" && p.baseHash ? p.baseHash : undefined);
+    store.audit("relay-config-edit", `by ${by}${w.backup ? ` (backup ${basename(w.backup)})` : ""}`);
+    const started = deps.config;
+    const restart = started ? [cfg.port !== started.port ? "port" : "", cfg.dataFile !== started.dataFile ? "dataFile" : ""].filter(Boolean) : [];
+    const busy = bridge.busyCount();
+    if (busy) { pendingConfig = cfg; applyWhenIdle(); } else { pendingConfig = null; applyConfig(cfg); }
+    const note = [
+      busy ? `Saved on the workstation. It applies once no chat is working (${busy} working now).` : "Saved on the workstation and applied.",
+      restart.length ? `${restart.join(" and ")} only change${restart.length > 1 ? "" : "s"} when the relay restarts.` : "",
+      w.backup ? `The previous version is kept as ${basename(w.backup)}.` : "",
+    ].filter(Boolean).join(" ");
+    return { ok: true, which: "relay", hash: w.hash, backup: w.backup ? basename(w.backup) : null, applied: busy ? "when-idle" : "now", restartNeeded: restart, note };
+  }
+  const CONFIG_METHODS = new Set(["config/get", "config/check", "config/set"]);
+  // Paired devices edit the relay config directly (it works while the laptop is offline).
+  bridge.deviceApi = (method, p, deviceId) => {
+    if (!CONFIG_METHODS.has(method)) throw new Error(`unknown device api ${method}`);
+    const name = store.devices().find((d: any) => d.id === deviceId)?.name ?? deviceId;
+    return configApi(method, p, `device ${name}`);
+  };
 
   /** Relay services for sidecars (over the dial-out socket, or POST /api on the LAN). */
   bridge.api = async (method, p) => {
@@ -135,6 +190,7 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
         return { ok, closed };
       }
       case "push/send": return { sent: await pushAll({ title: String(p.title ?? "Climber"), body: String(p.body ?? "") }) };
+      case "config/get": case "config/check": case "config/set": return configApi(method, p, `the laptop (${String(p.by ?? "sidecar")})`);
       default: throw new Error(`unknown relay api ${method}`);
     }
   };
@@ -280,12 +336,13 @@ export function defaultDeps(dbPath?: string, config: RelayConfig = loadRelayConf
     gateway: new Gateway(config.models),
     mcp: new McpRegistry(config.mcp),
     publicUrl: config.publicUrl,
+    config,
   };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const config = loadRelayConfig();
   const port = Number(process.env.CLIMBER_RELAY_PORT ?? config.port);
-  createRelayServer(defaultDeps(undefined, config)).listen(port, () =>
+  createRelayServer({ ...defaultDeps(undefined, config), configFile: relayConfigPath() }).listen(port, () =>
     console.log(`relay listening on :${port} · ${config.models.engines.length} engine(s) · ${config.mcp.length} MCP server(s)${config.publicUrl ? ` · public ${config.publicUrl}` : ""}`));
 }
