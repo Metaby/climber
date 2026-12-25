@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { SidecarClient, LOG_FILE, PROTOCOL } from "./client.js";
+import { SidecarClient, LOG_FILE, PROTOCOL, isOlder, versionLabel } from "./client.js";
 import { chatHtml, newNonce, ALLOWED_RPC, ALLOWED_WEBVIEW_MESSAGES } from "./webview.js";
 import { PairingPanel } from "./pairing.js";
 import { VERSION } from "./version.js";
@@ -43,6 +43,7 @@ class ChatPanel {
       cssUri: w.asWebviewUri(vscode.Uri.joinPath(media, "chat.css")).toString(),
       uiUri: w.asWebviewUri(vscode.Uri.joinPath(media, "chat-ui.js")).toString(),
       hostUri: w.asWebviewUri(vscode.Uri.joinPath(media, "vscode-host.js")).toString(),
+      build: client.bundledBuild,
     });
     panel.onDidDispose(() => {
       ChatPanel.panels.delete(this);
@@ -362,7 +363,12 @@ function connectionText(): string {
 
 function updateStatusBar(ok: boolean, text?: string): void {
   statusItem.text = ok ? `$(pulse) Climber${client.model ? `: ${client.model.label ?? client.model.id}` : ""}` : "$(debug-disconnect) Climber: offline";
-  statusItem.tooltip = ok ? `Climber sidecar running${client.model ? `\nModel: ${client.model.id} (${client.model.contextSize} context)` : "\nNo model engine answering"}` : text ?? "sidecar offline";
+  // The running sidecar can be an older build than the installed one until no chat works.
+  const running = client.runningBuild ?? undefined, bundled = client.bundledBuild;
+  const update = running && bundled !== "dev" && isOlder(running, bundled) ? `\nInstalled ${versionLabel(VERSION, bundled)}: the sidecar switches to it once no chat is working` : "";
+  statusItem.tooltip = ok
+    ? `Climber ${versionLabel(VERSION, running ?? bundled)}${update}${client.model ? `\nModel: ${client.model.id} (${client.model.contextSize} context)` : "\nNo model engine answering"}`
+    : text ?? "sidecar offline";
   statusItem.show();
 }
 

@@ -442,6 +442,14 @@
 
     function isLast(id) { const keys = [...st.items.keys()]; return keys[keys.length - 1] === id; }
 
+    /** "0.5.0+20261225.1553-a73e97": the release number, then when and from what the build was made. */
+    function versionLabel(version, build) {
+      const m = /^(\d{10,})-([0-9a-f]+)$/.exec(build || "");
+      if (!m) return build ? `${version}+${build}` : version;
+      const t = new Date(Number(m[1])).toISOString();
+      return `${version}+${t.slice(0, 10).replace(/-/g, "")}.${t.slice(11, 16).replace(":", "")}-${m[2].slice(0, 6)}`;
+    }
+
     // ---- pictures of rows: a chat carries only references; each picture is loaded once when shown.
     // The host may know a quicker source (the device: the workstation's copy, also with the laptop
     // offline); otherwise the laptop sends it (session/image).
@@ -1218,18 +1226,22 @@
           return;
         }
         case "/version": {
+          // Version+build: the number names the release; the build (UTC time and content hash) tells
+          // builds between releases apart.
           const rows = [["This chat view", VERSION]];
-          if (host.hostInfo) rows.push([host.hostInfo.name, host.hostInfo.version]);
+          if (host.hostInfo) rows.push([host.hostInfo.name, versionLabel(host.hostInfo.version, host.hostInfo.build)]);
           let v = null;
           try { v = await host.rpc("climber/version", {}); } catch (e) { rows.push(["Laptop (sidecar)", "unknown: " + String(e.message || e)]); }
           if (v) {
-            rows.push(["Laptop (sidecar)", `${v.sidecar.version}  build ${v.sidecar.build}  protocol ${v.sidecar.protocol}`]);
+            rows.push(["Laptop (sidecar)", `${versionLabel(v.sidecar.version, v.sidecar.build)}  protocol ${v.sidecar.protocol}`]);
             rows.push(["Workstation relay", v.relay ? `${v.relay.version}  protocol ${v.relay.protocol}` : v.relayConfigured ? "not reachable" : "not configured"]);
           }
           const versions = [VERSION, host.hostInfo && host.hostInfo.version, v && v.sidecar.version, v && v.relay && v.relay.version].filter(Boolean);
+          const staleSidecar = v && host.hostInfo && host.hostInfo.build && v.sidecar.build !== host.hostInfo.build && host.hostInfo.version === v.sidecar.version;
           const width = Math.max(...rows.map((x) => x[0].length));
           const text = rows.map(([k, val]) => k.padEnd(width + 2) + val).join("\n") + "\n\n" +
             (new Set(versions).size > 1 ? "The parts run different versions. Update the older ones (VS Code: install the extension and reload the window; device: reload the app)."
+              : staleSidecar ? `All parts are Climber ${VERSION}, but the laptop's sidecar is another build than the extension's: it switches once no chat is working (or run "Climber: Restart Sidecar").`
               : `All parts run Climber ${VERSION}.`);
           sheet("Versions", text, false);
           return;
