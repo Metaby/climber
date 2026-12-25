@@ -247,3 +247,12 @@
   edits it (an editor tab in VS Code, an editor on the device) and saves it as `BELAY.md`; the
   original files stay. Until then Climber reads `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` and
   `.cursorrules` itself, and not once `BELAY.md` exists.
+- History copy on the relay as rows, not one text per chat: the relay keeps each chat's state, every
+  transcript item and every model message as rows with hashes. After a save the sidecar sends only
+  the rows that are new or changed (a few KB, however long the chat is). Pictures (stored
+  screenshots, `attach_image`) are blobs named by their content: on the laptop as files, on the relay
+  in a table, each uploaded once; chats only refer to them, and clients load a picture when they
+  show it (the device from the relay's copy, also while the laptop is offline). A connection that
+  comes back catches up on what changed meanwhile. The link between sidecar and relay carries long
+  messages in frames, so no message size limit on the way can cut it (a 53 MB chat with 15 pictures
+  had been resent on every save and was cut off by the relay's 50 MB limit, again and again).

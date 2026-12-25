@@ -10,7 +10,8 @@ import { pathToFileURL } from "node:url";
 import { createSidecar, listenOnPipe, type Client } from "./server.js";
 import { acquireSingleton, releaseSingleton } from "./singleton.js";
 import { DialOut } from "./dialout.js";
-import { RelayClient } from "./relayClient.js";
+import { RelayClient, SIDECAR_FEATURES } from "./relayClient.js";
+import { sendFramed } from "./frames.js";
 import { CONFIG_FILE, loadConfig } from "./config.js";
 import { checkLocalConfigText } from "./configEdit.js";
 import { modelAccess } from "./connect.js";
@@ -136,7 +137,7 @@ export async function main(): Promise<void> {
     const primary = cfg.relay.url ?? cfg.relay.publicUrl!;
     const fallback = cfg.relay.url && cfg.relay.publicUrl ? cfg.relay.publicUrl : undefined;
     // The relay key travels as a header only (never in the URL, which proxies log).
-    const proto = { "x-climber-protocol": String(PROTOCOL) };
+    const proto = { "x-climber-protocol": String(PROTOCOL), "x-climber-features": SIDECAR_FEATURES.join(",") };
     const keyHeader = key ? { ...proto, "x-climber-key": key } : proto;
     dial = new DialOut({
       lanUrl: withParams(toWs(primary)),
@@ -146,15 +147,15 @@ export async function main(): Promise<void> {
     });
     if (fallback && !key) log("the public relay URL needs the relay key, which this sidecar gets on its first LAN connection");
     const relayClients = new Map<WebSocket, Client>();
+    // To the relay: long messages in frames when it takes them (its relay-hello says so).
+    const toRelay = (ws: WebSocket, message: unknown) => { if (ws.readyState === 1) sendFramed(ws, message, relay.has("frames")); };
     let synced = false;
     void dial.run({
       onOpen: (ws, url) => {
         log(`relay connected: ${url}`);
         relayProblem = null;
         relay.attach(ws);
-        relayClients.set(ws, sidecar.addClient("relay", (sessionId, ev) => {
-          if (ws.readyState === 1) ws.send(JSON.stringify({ type: "event", sessionId, event: ev }));
-        }));
+        relayClients.set(ws, sidecar.addClient("relay", (sessionId, ev) => toRelay(ws, { type: "event", sessionId, event: ev })));
         // Keep the relay key for the public fallback (only handed out to trusted sidecars).
         void relay.call<{ key: string }>("relay/key", {}).then((r) => {
           if (r.key && r.key !== key) { writeFileSync(keyFile, r.key); log("relay key saved (enables the public fallback)"); }
@@ -162,23 +163,24 @@ export async function main(): Promise<void> {
         if (!synced) { synced = true; void sidecar.syncFromRelay().then((n) => { if (n) log(`restored ${n} session(s) from the relay history`); }).catch(() => {}); }
       },
       onClose: (ws, code, reason) => {
-        if (code === 4426) { relayProblem = `The relay refused this laptop: ${reason}`; log(relayProblem); }
+        if (code === 4426) relayProblem = `The relay refused this laptop: ${reason}`;
+        log(`relay disconnected (${code}${reason ? `: ${reason}` : ""})`);
         const c = relayClients.get(ws);
         if (c) sidecar.removeClient(c);
         relayClients.delete(ws);
         relay.attach(null);
       },
       onMessage: (text, ws) => {
-        let msg: { type?: string; requestId?: string; method?: string; params?: Record<string, unknown>; name?: string };
-        try { msg = JSON.parse(text); } catch { return; }
-        if (relay.handleMessage(msg as any)) return;
+        // Frames, the relay's hello and results of our calls are handled by the relay client.
+        const msg = relay.receive(text);
+        if (!msg) return;
         if (msg.type === "model-switched") { log(`model switched to ${msg.name}`); access.invalidate(); return; }
         if (msg.type === "relay-config-changed") { log("the relay config changed"); access.invalidate(); return; }
         const client = relayClients.get(ws);
         if (msg.type !== "forward" || !msg.requestId || !msg.method || !client) return;
         sidecar.handle(client, { id: msg.requestId, method: msg.method, params: msg.params ?? {} }).then(
-          (result) => ws.send(JSON.stringify({ type: "forward-result", requestId: msg.requestId, result })),
-          (err) => ws.send(JSON.stringify({ type: "forward-result", requestId: msg.requestId, error: err instanceof Error ? err.message : String(err) })),
+          (result) => toRelay(ws, { type: "forward-result", requestId: msg.requestId, result }),
+          (err) => toRelay(ws, { type: "forward-result", requestId: msg.requestId, error: err instanceof Error ? err.message : String(err) }),
         );
       },
     });

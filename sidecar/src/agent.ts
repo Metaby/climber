@@ -16,6 +16,7 @@ import { configLabel, configWhich, editConfigText, maskSecrets, MASK, type Confi
 import { lineDiff } from "./diff.js";
 import { isTransient, sleep, withRetry } from "./retry.js";
 import { judgeLoop, LoopCheck, type LoopSign } from "./loops.js";
+import type { BlobStore } from "./blobs.js";
 import { clipOutput, hookLabel, hooksFor, matchesFile, runHook, type Hook, type HookEvent, type HookResult, type HookSet } from "./hooks.js";
 
 export interface SessionStatus {
@@ -67,6 +68,8 @@ export interface AgentDeps {
   retryBaseMs?: number;
   /** Climber's config files (read_config, edit_config). */
   configs?: ConfigAccess;
+  /** Pictures shown with tool rows (stored screenshots, attach_image). */
+  blobs?: BlobStore;
 }
 
 /** What a rewind does to one file: put it back, delete it (it was created since), or leave it. */
@@ -1060,7 +1063,10 @@ export class Agent {
     item.status = out.isError ? "error" : "ok";
     item.summary = out.summary;
     if (out.detail !== undefined) item.detail = out.detail.length > 200_000 ? out.detail.slice(-200_000) : out.detail;
-    if (out.image) item.image = out.image;
+    if (out.image) {
+      // The picture is stored once as a blob; the row refers to it (clients fetch it when shown).
+      try { item.imageRef = this.d.blobs ? this.d.blobs.putDataUrl(out.image) : undefined; } catch { /* not a data URL: not kept */ }
+    }
     if (out.snapshot) item.undo = out.snapshot;
     this.updateItem(s, item);
     this.d.journal.append({ type: "tool", sessionId: s.id, tool: name, ok: !out.isError, atMs: Date.now() });

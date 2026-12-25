@@ -3,6 +3,8 @@ import { join, resolve } from "node:path";
 import type { ChatMessage } from "./llm.js";
 import { placeholderTitle } from "./titles.js";
 import type { DiffLine } from "./diff.js";
+import type { BlobStore, ImageRef } from "./blobs.js";
+import { dropEphemeral, inlineImage } from "./historyRows.js";
 
 export type ApprovalMode = "manual" | "auto" | "all";
 
@@ -19,7 +21,9 @@ export type TranscriptItem =
       id: string; kind: "tool"; at: number; name: string; title: string;
       status: "running" | "waiting" | "ok" | "error" | "denied";
       summary: string; detail?: string; command?: string; path?: string; diff?: DiffLine[];
-      /** Stored screenshot (data URL), only when the user opted in. */
+      /** A picture shown with the row (a stored screenshot, attach_image): a blob, fetched on demand. */
+      imageRef?: ImageRef;
+      /** Older sessions kept the picture inline (data URL); moved to a blob when the session loads. */
       image?: string;
       /** Subagent attribution (nested display). */
       subagent?: { id: string; task: string };
@@ -128,17 +132,42 @@ export class SessionStore {
   private saveTimers = new Map<string, NodeJS.Timeout>();
   private readonly dir: string;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, private readonly blobs?: BlobStore) {
     this.dir = join(dataDir, "sessions");
     mkdirSync(this.dir, { recursive: true });
+    const moved: Session[] = [];
     for (const name of readdirSync(this.dir)) {
       if (!name.endsWith(".json")) continue;
       try {
         const s = JSON.parse(readFileSync(join(this.dir, name), "utf8")) as Session;
         repairToolPairs(s.messages);
         this.sessions.set(s.id, s);
+        if (this.moveImages(s)) moved.push(s);
       } catch { /* corrupt file: skip */ }
     }
+    for (const s of moved) this.saveNow(s);
+    this.gcBlobs();
+  }
+
+  /** Pictures kept inline by older versions: into blobs, the item refers to them. */
+  private moveImages(s: Session): boolean {
+    if (!this.blobs) return false;
+    let moved = false;
+    for (const it of s.items) {
+      if (it.kind !== "tool") continue;
+      const img = inlineImage(it);
+      if (img) { it.imageRef = this.blobs.put(img.bytes, img.mime); moved = true; }
+      if (it.image !== undefined) { delete it.image; moved = true; }
+    }
+    return moved;
+  }
+
+  /** Pictures no chat refers to any more (after a delete or a rewind). */
+  gcBlobs(): number {
+    if (!this.blobs) return 0;
+    const used = new Set<string>();
+    for (const s of this.sessions.values()) for (const it of s.items) if (it.kind === "tool" && it.imageRef) used.add(it.imageRef.hash);
+    return this.blobs.gc(used);
   }
 
   all(): Session[] { return [...this.sessions.values()]; }
@@ -150,6 +179,7 @@ export class SessionStore {
   adopt(s: Session): void {
     if (this.sessions.has(s.id)) return;
     repairToolPairs(s.messages);
+    this.moveImages(s);
     this.sessions.set(s.id, s);
     this.saveNow(s);
   }
@@ -231,6 +261,7 @@ export class SessionStore {
     const had = this.sessions.delete(id);
     rmSync(join(this.dir, `${id}.json`), { force: true });
     rmSync(this.epochDir(id), { recursive: true, force: true });
+    if (had) this.gcBlobs();
     return had;
   }
 
@@ -268,11 +299,8 @@ export function meta(s: Session): SessionMeta {
 }
 
 /** JSON for disk/relay. Screenshots sent to the model are ephemeral (spec): image parts are dropped. */
-export function serialize(s: Session): string { return JSON.stringify(s, dropImages); }
-
-function dropImages(key: string, value: any): unknown {
-  return key === "image_url" && value && typeof value.url === "string" && value.url.startsWith("data:") ? { url: "about:blank#ephemeral-screenshot" } : value;
-}
+export function serialize(s: Session): string { return JSON.stringify(s, dropEphemeral); }
+const dropImages = dropEphemeral;
 
 /** After a crash mid-turn, an assistant tool call may lack its result: add one so the history stays valid. */
 export function repairToolPairs(messages: ChatMessage[]): void {

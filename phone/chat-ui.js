@@ -420,9 +420,15 @@
         }
         // Images (attach_image, stored screenshots) are shown right away, not inside the collapsed part.
         let shot = null;
-        if (it.image && /^data:image\//.test(it.image)) {
+        if (it.image && /^data:image\//.test(it.image)) { // an older sidecar sends the picture inline
           shot = h("img", "c-shot"); shot.src = it.image; shot.alt = it.summary || "image"; shot.title = "Open full size";
           shot.onclick = (e) => { e.stopPropagation(); imageViewer(it.image, it.summary || ""); };
+        } else if (it.imageRef && it.imageRef.hash) {
+          const img = shot = h("img", "c-shot loading"); img.alt = it.summary || "image"; img.title = "Open full size";
+          pictureUrl(it).then(
+            (url) => { img.src = url; img.classList.remove("loading"); img.onclick = (e) => { e.stopPropagation(); imageViewer(url, it.summary || ""); }; },
+            (err) => { img.replaceWith(h("div", "c-shot-missing", "Picture not available: " + (err.message || err))); },
+          );
         }
         if (ap && it.status === "waiting") { body.prepend(approvalCard(ap)); row.classList.add("open"); }
         if (!body.childNodes.length) body.appendChild(h("div", "sum", it.summary || ""));
@@ -435,6 +441,24 @@
     }
 
     function isLast(id) { const keys = [...st.items.keys()]; return keys[keys.length - 1] === id; }
+
+    // ---- pictures of rows: a chat carries only references; each picture is loaded once when shown.
+    // The host may know a quicker source (the device: the workstation's copy, also with the laptop
+    // offline); otherwise the laptop sends it (session/image).
+    const pictures = new Map(); // hash → Promise<url>
+    function pictureUrl(it) {
+      const ref = it.imageRef;
+      if (!pictures.has(ref.hash)) {
+        const sid = st.sessionId;
+        const p = (async () => {
+          if (host.pictureUrl) { try { return await host.pictureUrl(ref); } catch { /* not there: ask the laptop */ } }
+          return (await host.rpc("session/image", { sessionId: sid, itemId: it.id })).dataUrl;
+        })();
+        p.catch(() => pictures.delete(ref.hash)); // try again when the row is shown next time
+        pictures.set(ref.hash, p);
+      }
+      return pictures.get(ref.hash);
+    }
 
     /** ask_user: the agent's question with its choices as buttons (free text works too). */
     function questionCard(it) {

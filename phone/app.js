@@ -38,6 +38,12 @@
   const ui = ClimberChat.create($("app"), {
     kind: "phone",
     rpc,
+    // Pictures of chats come from the workstation's copy (also while the laptop is offline).
+    pictureUrl: async (ref) => {
+      const r = await fetch(`${relayHttp}/history/blob/${encodeURIComponent(ref.hash)}`, { headers: { "x-climber-device": secret() } });
+      if (!r.ok) throw new Error(`relay ${r.status}`);
+      return URL.createObjectURL(await r.blob());
+    },
     onLogo: openDrawer,
     onNewSession: openDrawer,
     persist: (s) => localStorage.setItem("climber.session", s.sessionId || ""),

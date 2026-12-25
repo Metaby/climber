@@ -6,7 +6,7 @@ import { encodeMessage, NdjsonDecoder } from "./ndjson.js";
 import { Agent, type SessionEvent, type SideModel } from "./agent.js";
 import { Approvals } from "./approvals.js";
 import { Journal, journalPath } from "./journal.js";
-import { meta, progressOf, serialize, SessionStore, type Session } from "./sessions.js";
+import { meta, progressOf, SessionStore, type Session } from "./sessions.js";
 import type { Llm, ModelInfo } from "./llm.js";
 import { RelayClient } from "./relayClient.js";
 import { addMemory } from "./memory.js";
@@ -20,6 +20,8 @@ import { MIN_PROTOCOL, PROTOCOL } from "./protocol.js";
 import { CONFIG_FILE } from "./config.js";
 import { ConfigAccess, configWhich } from "./configEdit.js";
 import { BelayMigration } from "./belay.js";
+import { BlobStore } from "./blobs.js";
+import { HistoryMirror } from "./mirror.js";
 
 export interface RpcRequest { id?: number | string; method: string; params?: Record<string, any>; }
 
@@ -64,6 +66,8 @@ export interface SidecarOptions {
   retryBaseMs?: number;
   /** Pauses before a failed turn is tried again (tests: short). */
   recoverDelaysMs?: number[];
+  /** Wait after a save before the relay's copy is updated (tests: short). */
+  mirrorDebounceMs?: number;
   /** Called when the last VS Code window has gone (spec: sidecar exits after pausing). */
   onIdle?: () => void;
   /**
@@ -97,6 +101,9 @@ export interface Sidecar {
   agent: Agent;
   watchers: Watchers;
   relay: RelayClient | null;
+  /** Pictures of chats, and the chats' copy on the relay. */
+  blobs: BlobStore;
+  mirror: HistoryMirror | null;
   handle: (client: Client, req: RpcRequest) => Promise<unknown>;
   addClient: (kind: ClientKind, sendEvent: Client["sendEvent"]) => Client;
   removeClient: (client: Client) => void;
@@ -110,7 +117,8 @@ const norm = (p: string) => resolve(p).toLowerCase();
 
 export function createSidecar(opts: SidecarOptions): Sidecar {
   mkdirSync(opts.dataDir, { recursive: true });
-  const store = new SessionStore(opts.dataDir);
+  const blobs = new BlobStore(join(opts.dataDir, "blobs"));
+  const store = new SessionStore(opts.dataDir, blobs);
   const relay = opts.relay ?? (opts.relayUrl ? new RelayClient(opts.relayUrl) : null);
   const journal = new Journal(journalPath(opts.dataDir), relay
     ? (entry) => { void relay.appendJournal(entry.sessionId, entry).catch(() => {}); }
@@ -122,19 +130,9 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   let everHadEditor = false;
   let idleTimer: NodeJS.Timeout | null = null;
 
-  // History mirror on the workstation (spec: history lives on the relay), debounced per session.
-  const mirrorTimers = new Map<string, NodeJS.Timeout>();
-  if (relay) {
-    store.onSaved = (s) => {
-      if (s.timerId) return; // a status timer's throwaway check session: not history
-      if (mirrorTimers.has(s.id)) return;
-      mirrorTimers.set(s.id, setTimeout(() => {
-        mirrorTimers.delete(s.id);
-        if (!store.get(s.id)) return; // deleted in the meantime
-        void relay.call("history/put", { id: s.id, data: serialize(s), title: s.title, workspaceRoot: s.workspaceRoot, archived: s.archived }).catch(() => {});
-      }, 2000));
-    };
-  }
+  // The copy of each chat on the workstation (spec: history lives on the relay): only what changed.
+  const mirror = relay ? new HistoryMirror({ relay, store, blobs, log: opts.log, debounceMs: opts.mirrorDebounceMs }) : null;
+  if (mirror) store.onSaved = (s) => mirror.changed(s);
 
   const localMemory = opts.memoryFile ?? join(homedir(), ".climber", "memory.md");
   const memory = {
@@ -226,7 +224,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   });
 
   const agent = new Agent({
-    store, approvals, journal, emit, memory, getLlm, relay, watchers, snapshots, hooks, configs,
+    store, approvals, journal, emit, memory, getLlm, relay, watchers, snapshots, hooks, configs, blobs,
     isWorkspaceOpen: isOpen,
     sideModel: opts.sideModel, compactionPct: opts.compactionPct,
     maxParallelSubagents: opts.maxParallelSubagents, retryBaseMs: opts.retryBaseMs,
@@ -395,6 +393,21 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         if (p.wait) return { text: await done };
         return { ok: true };
       }
+      case "session/image": {
+        // A row's picture, fetched when it is shown (chats carry only references to their pictures).
+        const s = requireSession(p.sessionId);
+        const it = s.items.find((i) => i.id === p.itemId);
+        const ref = it && it.kind === "tool" ? it.imageRef : undefined;
+        if (!ref) throw new Error("this row has no picture");
+        let url = blobs.dataUrl(ref);
+        if (!url && relay?.has("history-sync")) {
+          // A chat restored from the relay: its pictures come from there the first time.
+          const r = await relay.call<{ mime?: string; data?: string; missing?: boolean }>("history/blob/get", { hash: ref.hash }, 120_000);
+          if (r.data) { blobs.put(Buffer.from(r.data, "base64"), ref.mime); url = blobs.dataUrl(ref); }
+        }
+        if (!url) throw new Error("this picture is no longer stored");
+        return { dataUrl: url };
+      }
       case "session/resume": {
         // The Resume button of a stopped turn: it goes on as it stands, without a new message.
         const s = requireSession(p.sessionId);
@@ -504,11 +517,14 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
         const s = requireSession(p.sessionId);
         agent.cancel(s.id);
         watchers.cancelSession(s.id);
-        for (const child of store.all().filter((x) => x.parentId === s.id)) { store.remove(child.id); snapshots.removeSession(child.id); }
+        const gone = [...store.all().filter((x) => x.parentId === s.id).map((x) => x.id), s.id]; // its subagents too
         emit(s.id, { type: "meta", session: { ...meta(s), deleted: true } as any });
-        store.remove(s.id);
-        snapshots.removeSession(s.id);
-        if (relay) void relay.call("history/delete", { id: s.id }).catch(() => {});
+        for (const id of gone) {
+          store.remove(id);
+          snapshots.removeSession(id);
+          mirror?.forget(id);
+          if (relay) void relay.call("history/delete", { id }).catch(() => {});
+        }
         return { ok: true };
       }
       case "session/restore": {
@@ -718,7 +734,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
     opts.onIdle?.();
   }
 
-  return { server, store, agent, watchers, relay, handle, addClient, removeClient, lastModel: () => model, syncFromRelay, shutdown };
+  return { server, store, agent, watchers, relay, blobs, mirror, handle, addClient, removeClient, lastModel: () => model, syncFromRelay, shutdown };
 }
 
 export function listenOnPipe(sidecar: Sidecar, pipe: string): Promise<void> {

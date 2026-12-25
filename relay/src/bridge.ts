@@ -1,4 +1,5 @@
 import type { WebSocket } from "ws";
+import { FrameAssembler, sendFramed } from "./frames.js";
 
 /**
  * Relay bridge between devices and laptop sidecars.
@@ -9,7 +10,8 @@ import type { WebSocket } from "ws";
  * - Sidecars also call relay services over the same socket (`api`).
  * - Devices are bound to a paired device; revoking the device closes them at once.
  */
-interface SidecarConn { ws: WebSocket; id: string; host: string; protocol?: number; }
+/** `frames`: the sidecar takes long messages in frames (frames.ts); it says so when it connects. */
+interface SidecarConn { ws: WebSocket; id: string; host: string; protocol?: number; frames: boolean; assembler: FrameAssembler; }
 interface PhoneConn { ws: WebSocket; deviceId: string; }
 interface Pending { phoneId: string; method: string; waiting: number; results: { result?: any; error?: string }[]; done: boolean; }
 
@@ -42,8 +44,11 @@ export class Bridge {
     return ps.length ? Math.min(...ps) : null;
   }
 
-  attachSidecar(ws: WebSocket, hello: { id?: string; host?: string; protocol?: number } = {}): void {
-    const conn: SidecarConn = { ws, id: hello.id ?? `sc-${Math.random().toString(36).slice(2, 8)}`, host: hello.host ?? "", protocol: hello.protocol };
+  attachSidecar(ws: WebSocket, hello: { id?: string; host?: string; protocol?: number; features?: string[] } = {}): void {
+    const conn: SidecarConn = {
+      ws, id: hello.id ?? `sc-${Math.random().toString(36).slice(2, 8)}`, host: hello.host ?? "", protocol: hello.protocol,
+      frames: !!hello.features?.includes("frames"), assembler: new FrameAssembler(),
+    };
     // Same sidecar reconnecting: drop its stale socket.
     for (const [other, c] of this.sidecars) if (c.id === conn.id && other !== ws) { this.sidecars.delete(other); try { other.close(); } catch { /* gone */ } }
     const wasOnline = this.sidecarOnline;
@@ -76,7 +81,13 @@ export class Bridge {
 
   /** Push a notification to the connected sidecars (e.g. model switched). */
   notifySidecar(type: string, payload: Record<string, unknown>): void {
-    for (const ws of this.sidecars.keys()) ws.send(JSON.stringify({ type, ...payload }));
+    for (const ws of this.sidecars.keys()) this.toSidecar(ws, { type, ...payload });
+  }
+
+  /** To a sidecar: long messages in frames when it takes them. */
+  private toSidecar(ws: WebSocket, message: unknown): void {
+    if (ws.readyState !== 1) return;
+    sendFramed(ws, message, !!this.sidecars.get(ws)?.frames);
   }
 
   private broadcast(obj: unknown): void {
@@ -107,13 +118,18 @@ export class Bridge {
     const owner = typeof sid === "string" ? this.owner.get(sid) : undefined;
     const targets = owner && owner.readyState === 1 ? [owner] : open;
     this.pending.set(msg.requestId, { phoneId, method: msg.method, waiting: targets.length, results: [], done: false });
-    const fwd = JSON.stringify({ type: "forward", requestId: msg.requestId, method: msg.method, params: msg.params ?? {} });
-    for (const ws of targets) ws.send(fwd);
+    for (const ws of targets) this.toSidecar(ws, { type: "forward", requestId: msg.requestId, method: msg.method, params: msg.params ?? {} });
   }
 
   private onSidecarMessage(ws: WebSocket, raw: string): void {
     let msg: { type?: string; requestId?: string; result?: any; error?: string; sessionId?: string; event?: any; method?: string; params?: any; id?: string; host?: string };
     try { msg = JSON.parse(raw); } catch { return; }
+    if (msg.type === "frames") {
+      // A long message in frames: handled once it is complete.
+      const whole = this.sidecars.get(ws)?.assembler.add(msg as any);
+      if (whole) this.onSidecarMessage(ws, whole);
+      return;
+    }
     if (msg.type === "hello") {
       const c = this.sidecars.get(ws);
       if (c) { c.id = String(msg.id ?? c.id); c.host = String(msg.host ?? ""); }
@@ -128,8 +144,8 @@ export class Bridge {
     }
     if (msg.type === "api" && msg.requestId && msg.method) {
       this.api(msg.method, msg.params ?? {}).then(
-        (result) => ws.send(JSON.stringify({ type: "api-result", requestId: msg.requestId, result })),
-        (err) => ws.send(JSON.stringify({ type: "api-result", requestId: msg.requestId, error: err instanceof Error ? err.message : String(err) })),
+        (result) => this.toSidecar(ws, { type: "api-result", requestId: msg.requestId, result }),
+        (err) => this.toSidecar(ws, { type: "api-result", requestId: msg.requestId, error: err instanceof Error ? err.message : String(err) }),
       );
       return;
     }

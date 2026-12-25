@@ -49,7 +49,7 @@ test("store: devices, history, meta", () => {
   assert.equal(store.deviceBySecret(d.secret), null);
   store.putHistory("s1", '{"id":"s1"}', { title: "t", workspaceRoot: "C:/x", archived: false });
   assert.equal(store.listHistory()[0].title, "t");
-  assert.equal(store.getHistory("s1"), '{"id":"s1"}');
+  assert.deepEqual(JSON.parse(store.getHistory("s1")!), { id: "s1", items: [], messages: [] });
   assert.equal(store.ensureMeta("k", () => "v1"), "v1");
   assert.equal(store.ensureMeta("k", () => "v2"), "v1");
   store.close();

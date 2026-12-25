@@ -774,7 +774,12 @@ test("attach_image: a workspace image is shown in the chat and to a vision model
   const id = await t.newSession();
   await t.prompt(id, "show me");
   const rows = t.sidecar.store.get(id)!.items.filter((i) => i.kind === "tool" && i.name === "attach_image") as any[];
-  assert.match(rows[0].image, /^data:image\/png;base64,/);
+  // The picture is a blob the row refers to; clients fetch it when they show the row.
+  assert.equal(rows[0].image, undefined);
+  assert.deepEqual({ mime: rows[0].imageRef.mime, bytes: rows[0].imageRef.bytes }, { mime: "image/png", bytes: png.length });
+  assert.ok(t.sidecar.blobs.get(rows[0].imageRef.hash)!.equals(png));
+  const shown = await t.sidecar.handle(t.client, { method: "session/image", params: { sessionId: id, itemId: rows[0].id } }) as any;
+  assert.equal(shown.dataUrl, `data:image/png;base64,${png.toString("base64")}`);
   assert.match(rows[0].summary, /Start screen/);
   assert.ok(sawImage, "the vision model got the image");
   assert.equal(rows[1].status, "error"); assert.match(rows[1].summary, /PNG, JPEG/);
@@ -834,7 +839,8 @@ test("screenshots: auto mode needs no approval; asking for an image file's windo
   await t.prompt(id, "show me the game");
   const row = t.sidecar.store.get(id)!.items.find((i) => i.kind === "tool" && i.name === "screenshot") as any;
   assert.equal(row.status, "ok");
-  assert.match(row.image, /^data:image\/png;base64,/);
+  assert.equal(row.imageRef.mime, "image/png");
+  assert.ok(t.sidecar.blobs.has(row.imageRef.hash));
   assert.ok(!t.events.some((e) => e.type === "approval"), "no approval for a workspace image");
 });
 

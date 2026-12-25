@@ -227,6 +227,8 @@ button { font: inherit; color: inherit; }
 .c-hunk.off .tog { border-color: var(--danger); color: var(--danger); }
 .c-hunk.off .c-diff { opacity: .4; }
 .c-shot { display: block; max-width: calc(100% - 24px); max-height: 280px; width: auto; margin: 2px 0 6px 24px; border: 1px solid var(--border); border-radius: 6px; cursor: zoom-in; }
+.c-shot.loading { width: 200px; height: 120px; background: var(--panel2); cursor: default; }
+.c-shot-missing { margin: 2px 0 6px 24px; font-size: 12px; color: var(--faint); }
 .c-imgview { flex-direction: column; gap: 8px; cursor: zoom-out; background: rgba(0,0,0,.8); }
 .c-imgview img { max-width: 100%; max-height: calc(100% - 40px); border-radius: 6px; box-shadow: 0 8px 30px rgba(0,0,0,.5); }
 .c-imgview .cap { color: var(--muted); font-size: 12.5px; }

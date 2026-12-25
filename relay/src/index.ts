@@ -15,7 +15,7 @@ import { pathToFileURL } from "node:url";
 import { readFileSync } from "node:fs";
 import { basename, join, normalize, extname } from "node:path";
 import { generateKeyPairSync, randomBytes, timingSafeEqual } from "node:crypto";
-import { RelayStore } from "./store.js";
+import { RelayStore, type HistorySync } from "./store.js";
 import { PairingManager } from "./pairing.js";
 import { Gateway } from "./gateway.js";
 import { loadRelayConfig, relayConfigPath, type RelayConfig } from "./config.js";
@@ -37,6 +37,36 @@ export interface RelayDeps {
   /** The config file (/config-relay edits it) and the config the relay started with. */
   configFile?: string;
   config?: RelayConfig;
+}
+
+/** What this relay offers a sidecar (relay-hello): long messages in frames, history as rows. */
+export const RELAY_FEATURES = ["frames", "history-sync"];
+
+/** A history/sync request, checked: every row must be JSON, since the relay puts the chat together from them. */
+function historySync(p: Record<string, any>): HistorySync {
+  const str = (v: unknown, what: string) => { if (typeof v !== "string") throw new Error(`history/sync: ${what} must be a string`); return v; };
+  const jsonText = (v: unknown, what: string) => { const s = str(v, what); JSON.parse(s); return s; };
+  const id = str(p.id, "id");
+  const m = p.meta ?? {};
+  const out: HistorySync = { id, meta: { title: String(m.title ?? ""), workspaceRoot: String(m.workspaceRoot ?? ""), archived: Boolean(m.archived) } };
+  if (p.state !== undefined) {
+    out.state = jsonText(p.state, "state");
+    if (!out.state.trim().startsWith("{")) throw new Error("history/sync: state must be a JSON object");
+  }
+  if (p.remove !== undefined) out.remove = (Array.isArray(p.remove) ? p.remove : []).map((x: unknown) => str(x, "remove[]"));
+  if (p.upsert !== undefined) {
+    out.upsert = (Array.isArray(p.upsert) ? p.upsert : []).map((r: any) => {
+      if (!Number.isInteger(r?.seq)) throw new Error("history/sync: upsert[].seq must be an integer");
+      return { id: str(r.id, "upsert[].id"), seq: r.seq, data: jsonText(r.data, "upsert[].data"), image: typeof r.image === "string" ? r.image : null };
+    });
+  }
+  if (p.messagesFrom !== undefined) {
+    if (!Number.isInteger(p.messagesFrom) || p.messagesFrom < 0) throw new Error("history/sync: messagesFrom must be a whole number");
+    out.messagesFrom = p.messagesFrom;
+    out.messages = (Array.isArray(p.messages) ? p.messages : []).map((x: unknown) => jsonText(x, "messages[]"));
+  }
+  if (p.final === true) { out.final = true; out.syncHash = str(p.syncHash, "syncHash"); }
+  return out;
 }
 
 function json(res: ServerResponse, status: number, body: unknown): void {
@@ -160,9 +190,19 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
       case "relay/key": return { key: sidecarKey };
       case "relay/version": return { version: VERSION, protocol: PROTOCOL };
       case "sessions/register": store.upsertSession(String(p.id), String(p.workspaceId ?? ""), String(p.title ?? ""), String(p.workspaceRoot ?? "")); return { ok: true };
+      // Session history: sidecars from 0.5 send only new or changed rows (history/digest, history/sync)
+      // and each picture once (history/blob/*); older ones send the whole chat (history/put).
       case "history/put": store.putHistory(String(p.id), String(p.data), { title: String(p.title ?? ""), workspaceRoot: String(p.workspaceRoot ?? ""), archived: Boolean(p.archived) }); return { ok: true };
       case "history/list": return { sessions: store.listHistory() };
       case "history/get": return { data: store.getHistory(String(p.id)) };
+      case "history/digest": return store.historyDigest(String(p.id));
+      case "history/sync": store.syncHistory(historySync(p)); return { ok: true };
+      case "history/blobs/missing": return { missing: store.missingBlobs(Array.isArray(p.hashes) ? p.hashes.map(String) : []) };
+      case "history/blob/put": store.putBlob(String(p.hash), String(p.mime ?? "application/octet-stream"), Buffer.from(String(p.data ?? ""), "base64")); return { ok: true };
+      case "history/blob/get": {
+        const b = store.getBlob(String(p.hash));
+        return b ? { mime: b.mime, data: b.data.toString("base64") } : { missing: true };
+      }
       case "history/delete": store.deleteHistory(String(p.id)); store.audit("session-deleted", String(p.id)); return { ok: true };
       case "memory/get": return { content: store.getMemory() };
       case "memory/set": store.setMemory(String(p.content ?? "")); store.audit("memory-edit", `${String(p.content ?? "").length} chars`); return { ok: true };
@@ -272,6 +312,13 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
         if (!device) return json(res, 401, { error: "device not paired" });
         if (req.method === "GET" && path === "/me") return json(res, 200, { device });
         if (req.method === "GET" && path === "/history") return json(res, 200, { sessions: store.listHistory() });
+        if (req.method === "GET" && path.startsWith("/history/blob/")) {
+          // A chat's picture: named by its content, so it never changes.
+          const b = store.getBlob(path.slice("/history/blob/".length));
+          if (!b) return json(res, 404, { error: "not found" });
+          res.writeHead(200, { "content-type": b.mime, "content-length": b.data.length, "cache-control": "private, max-age=31536000, immutable" });
+          return res.end(b.data);
+        }
         if (req.method === "GET" && path.startsWith("/history/")) {
           const data = store.getHistory(decodeURIComponent(path.slice(9)));
           return data ? (res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }), res.end(data)) : json(res, 404, { error: "not found" });
@@ -319,8 +366,10 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
         socket.close(4426, sp > PROTOCOL ? `update the relay (relay protocol ${PROTOCOL}, laptop ${sp})` : `update Climber in VS Code (laptop protocol ${sp}, relay needs ${MIN_PROTOCOL}+)`);
         return;
       }
-      socket.send(JSON.stringify({ type: "relay-hello", version: VERSION, protocol: PROTOCOL }));
-      bridge.attachSidecar(socket, { id: url.searchParams.get("id") ?? undefined, host: url.searchParams.get("host") ?? undefined, protocol: sp });
+      // What this relay offers; the sidecar says what it takes in x-climber-features.
+      socket.send(JSON.stringify({ type: "relay-hello", version: VERSION, protocol: PROTOCOL, features: RELAY_FEATURES }));
+      const features = String(req.headers["x-climber-features"] ?? "").split(",").map((f) => f.trim()).filter(Boolean);
+      bridge.attachSidecar(socket, { id: url.searchParams.get("id") ?? undefined, host: url.searchParams.get("host") ?? undefined, protocol: sp, features });
       return;
     }
     socket.close(4404, "unknown endpoint");

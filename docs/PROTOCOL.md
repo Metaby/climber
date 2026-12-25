@@ -67,6 +67,7 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `session/close` | `sessionId` | unsubscribes |
 | `session/prompt` | `sessionId, text, wait?` | starts a turn (`wait`: resolves with the final text) |
 | `session/cancel` | `sessionId` | stops the turn and its subagents |
+| `session/image` | `sessionId, itemId` | `{dataUrl}`: a row's picture (`imageRef`); chats carry only references, clients fetch pictures when they show them |
 | `session/resume` | `sessionId, wait?` | a stopped turn goes on as it stands, without a new message (the Resume of a notice with `action: "resume"`) |
 | `session/status` | `sessionId` | |
 | `session/setMode` | `sessionId, mode: "manual" \| "auto" \| "all"` | clients confirm before `auto` and `all` |
@@ -115,7 +116,8 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 Transcript items (`kind`): `user`, `assistant`, `thinking`, `notice` (`level`; `action: "resume"`
 while the turn it ends can be resumed: after an error, a loop stop or `maxToolRounds`), `question`
 (`text, options?, answer?`: the agent's `ask_user`; the next user message answers it) and `tool`
-(`name, title, status, summary, detail?, command?, path?, diff?, image?, subagent?, undo?, undone?`).
+(`name, title, status, summary, detail?, command?, path?, diff?, imageRef? {hash, mime, bytes}, subagent?, undo?, undone?`;
+sidecars up to 0.4 sent the picture inline as `image`, a data URL).
 
 Approvals: `{id, sessionId, toolItemId, kind: "edit"|"shell"|"mcp"|"screenshot"|"status", title,
 summary, command?, path?, diff?, hunks?, oldContent?, newContent?, detail?, forceManual?,
@@ -126,20 +128,48 @@ send it back so a stale card cannot approve changed content.
 ## Sidecar ↔ relay
 
 The sidecar dials out: `GET /dial-ws?id=<laptop id>&host=<name>` upgraded to a WebSocket, with
-headers `x-climber-protocol` and, from outside the LAN, `x-climber-key` (the relay key, which the
-sidecar receives over the LAN; `?key=` in the URL still works for protocol 2 sidecars and will be
-dropped). JSON messages:
+headers `x-climber-protocol`, `x-climber-features` (what the sidecar takes, comma-separated) and,
+from outside the LAN, `x-climber-key` (the relay key, which the sidecar receives over the LAN;
+`?key=` in the URL still works for protocol 2 sidecars and will be dropped). JSON messages:
 
-- relay → sidecar: `relay-hello {version, protocol}`; `forward {requestId, method, params}` (a
+- Frames (feature `frames`, both directions when both sides name it): a message longer than 512 Ki
+  characters travels as `frames {id, i, n, part}` messages, put back together on the other side
+  before it is handled. So no message size limit on the way (the relay's WebSocket limit, a proxy, a
+  tunnel) can cut the link.
+- relay → sidecar: `relay-hello {version, protocol, features}` (first; relays up to 0.4 name no
+  features: the sidecar then uses only what they had); `forward {requestId, method, params}` (a
   device request: the sidecar runs it like an editor request, with device rules, and answers
   `forward-result {requestId, result | error}`); `api-result {requestId, result | error}`;
   `model-switched {name}`; `relay-config-changed` (engines may have changed: refresh the model list).
 - sidecar → relay: `event {sessionId, event}` (broadcast to devices; approvals and questions
   trigger Web Push); `api {requestId, method, params}` for relay services: `relay/key`, `relay/version`,
-  `sessions/register`, `history/put|list|get|delete`, `memory/get|set`, `journal/append`,
+  `sessions/register`, `history/*` (below), `memory/get|set`, `journal/append`,
   `audit/append|list`, `mcp/tools|call`, `models/list|switch`, `pair/issue`, `devices/list|revoke`,
   `push/send`, `config/get|check|set` (the relay config, see the RPC table; `by` names who saves).
   On the LAN the same calls work as `POST /api {method, params}`.
+
+History: the relay keeps a copy of each chat (feature `history-sync`) as rows: one for the chat's
+state (everything but `items` and `messages`), one per transcript item, one per model message, each
+with a hash (SHA-256 of its JSON, 32 hex digits; `historyRows.ts`, the same file in sidecar and
+relay). Pictures are blobs named by the SHA-256 of their bytes; items refer to them with `imageRef`.
+After a save the sidecar sends only the difference:
+
+| Method | Params | Result |
+|---|---|---|
+| `history/digest` | `id` | `{exists, state, syncHash, items: [[id, seq, hash]], messages: [hash]}`: what the relay has |
+| `history/sync` | `id, meta {title, workspaceRoot, archived}, state?, remove?, upsert? [{id, seq, data, image?}], messagesFrom?, messages?, final?, syncHash?` | one batch, applied at once: items replaced by id, `messagesFrom` cuts the messages there before `messages` are appended; the last batch has `final` and the chat's `syncHash` |
+| `history/blobs/missing` | `hashes` | `{missing}` |
+| `history/blob/put` | `hash, mime, data` (base64) | refused unless `hash` is the bytes' SHA-256 |
+| `history/blob/get` | `hash` | `{mime, data}` or `{missing: true}` |
+| `history/list` | | `{sessions: [{id, title, workspace_root, archived, updated_ms, sync_hash}]}` |
+| `history/get` | `id` | `{data}`: the chat as one JSON text, put together from its rows |
+| `history/delete` | `id` | the copy, and pictures no copy uses any more |
+| `history/put` | `id, data, title, workspaceRoot, archived` | the whole chat at once (sidecars up to 0.4; stored as rows, inline pictures as blobs) |
+
+The digest is asked once per chat and connection. On a new connection the sidecar compares each
+chat's `sync_hash` with its own and syncs the ones that differ, and uploads any picture the relay
+lacks. A relay up to 0.4 gets `history/put` with the whole chat (pictures only as references); a
+relay from 0.5 moves such copies to rows when it starts.
 
 Model gateway (OpenAI-compatible, LAN or `x-climber-key`; a chat request may carry `x-climber-thinking: <level>`, which the relay turns into that engine's configured request fields, or the default level's): `/gateway/v1/*` (the active engine),
 `/gateway/props`, `/gateway/side/v1/*` (the side model), `/gateway/models`.
@@ -157,5 +187,6 @@ Model gateway (OpenAI-compatible, LAN or `x-climber-key`; a chat request may car
 - `config/get|check|set` with `which: "relay"` are answered by the relay itself (also while no
   laptop is online); `which: "local"` goes to the laptop like any other request.
 - HTTP with header `x-climber-device: <secret>`: `/me`, `/history`, `/history/<id>` (read-only
-  mirror while the laptop is offline), `POST /push/subscribe`; `/vapid` for the push key.
+  copy while the laptop is offline), `/history/blob/<hash>` (a chat's picture, cached for good),
+  `POST /push/subscribe`; `/vapid` for the push key.
 - Close codes: 4401 not paired / revoked, 4426 protocol mismatch.

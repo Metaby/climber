@@ -59,7 +59,13 @@ function check(tag) {
   if (wrong.length) fail(`versions disagree (expected ${want}):\n${all.map(([w, v]) => `  ${v ?? "missing"}  ${w}`).join("\n")}`);
   if (versions.size !== 1 || !SEMVER.test(want)) fail(`not a version: ${want}`);
   console.log(`release: all ${all.length} version spots are ${want}`);
+  // Modules both ends of the sidecar ↔ relay link use: one copy each, kept equal.
+  const differ = SHARED.filter((f) => read(`sidecar/src/${f}`).replace(/\r\n/g, "\n") !== read(`relay/src/${f}`).replace(/\r\n/g, "\n"));
+  if (differ.length) fail(`sidecar/src and relay/src differ in ${differ.join(", ")}: they must be the same file`);
 }
+
+/** Files that are the same in sidecar/src and relay/src (the link's framing, the history rows). */
+const SHARED = ["frames.ts", "historyRows.ts"];
 
 function notes(tag) {
   const v = tag.replace(/^v/, "");
