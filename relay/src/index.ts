@@ -37,6 +37,8 @@ export interface RelayDeps {
   /** The config file (/config-relay edits it) and the config the relay started with. */
   configFile?: string;
   config?: RelayConfig;
+  /** Largest WebSocket message taken in (default 50 MB; tests set less). */
+  maxPayload?: number;
 }
 
 /** What this relay offers a sidecar (relay-hello): long messages in frames, history as rows. */
@@ -343,9 +345,13 @@ export function createRelayServer(deps: RelayDeps): ReturnType<typeof createServ
     }
   });
 
-  const wss = new WebSocketServer({ server, maxPayload: 50_000_000 });
+  const wss = new WebSocketServer({ server, maxPayload: deps.maxPayload ?? 50_000_000 });
+  // A link that breaks (a message over maxPayload, a bad frame, a reset) ends only that link:
+  // ws closes it (1009 when too large), and the others go on. Without a listener it ended the relay.
+  wss.on("error", (err) => console.error(`relay: websocket server error: ${err.message}`));
   wss.on("connection", (socket, req) => {
     const url = new URL(req.url ?? "/", "http://relay");
+    socket.on("error", (err) => console.error(`relay: ${url.pathname.slice(1)} link closed: ${err.message}`));
     if (url.pathname === "/phone-ws") {
       const device = deviceFrom(req, url);
       if (!device) { socket.send(JSON.stringify({ type: "unpaired" })); socket.close(4401, "device not paired"); return; }

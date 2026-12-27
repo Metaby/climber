@@ -1,6 +1,6 @@
 {
   "name": "climber",
-  "version": "0.5.3",
+  "version": "0.5.4",
   "private": true,
   "description": "Local-first coding agent for VS Code on your own models, with an installable app for your other devices and a relay.",
   "license": "MIT",

@@ -66,6 +66,47 @@ test("bridge: paired phone request forwards to sidecar, result and events come b
   phone.close(); server.close();
 });
 
+test("an oversized message ends only its own link: the relay and the other links go on", async () => {
+  const deps = { ...defaultDeps(":memory:", normalizeRelayConfig({ publicUrl: "https://relay.example" })), trustLoopback: true, maxPayload: 64 * 1024 };
+  const server = createRelayServer(deps);
+  await new Promise<void>((res) => server.listen(0, res));
+  const port = (server.address() as any).port;
+  const base = `http://127.0.0.1:${port}`;
+  const sidecar = new WebSocket(`ws://127.0.0.1:${port}/dial-ws`);
+  await opened(sidecar);
+  const secret = await pair(base, sidecar);
+  const phone = new WebSocket(`ws://127.0.0.1:${port}/phone-ws?device=${secret}`);
+  await opened(phone);
+  const big = JSON.stringify({ type: "phone-request", requestId: "big", method: "session/list", params: { pad: "x".repeat(100 * 1024) } });
+
+  // From a phone: that phone is closed (1009, too large), the laptop stays connected.
+  const phoneClosed = closed(phone);
+  phone.send(big);
+  assert.equal(await phoneClosed, 1009);
+  const other = new WebSocket(`ws://127.0.0.1:${port}/phone-ws?device=${secret}`);
+  await opened(other);
+  const fwd = nextOf(sidecar, "forward");
+  const result = nextOf(other, "phone-result");
+  other.send(JSON.stringify({ type: "phone-request", requestId: "r1", method: "session/list", params: {} }));
+  assert.equal((await fwd).requestId, "r1", "the laptop's link still works");
+  sidecar.send(JSON.stringify({ type: "forward-result", requestId: "r1", result: { sessions: [] } }));
+  assert.deepEqual((await result).result, { sessions: [] });
+
+  // From the laptop: its link is closed, the phone hears it is offline, the relay still answers.
+  const offline = nextOf(other, "sidecar");
+  const sidecarClosed = closed(sidecar);
+  sidecar.send(big);
+  assert.equal(await sidecarClosed, 1009);
+  assert.equal((await offline).online, false);
+  const back = nextOf(other, "sidecar");
+  const again = new WebSocket(`ws://127.0.0.1:${port}/dial-ws`);
+  const hello = nextOf(again, "relay-hello");
+  await opened(again);
+  assert.ok((await hello).version, "the relay still takes the laptop back");
+  assert.equal((await back).online, true, "and tells the phone");
+  again.close(); other.close(); server.close();
+});
+
 test("unpaired phones are refused; revoking a device closes it immediately", async () => {
   const { server, port, base } = await start();
   const stranger = new WebSocket(`ws://127.0.0.1:${port}/phone-ws`);
