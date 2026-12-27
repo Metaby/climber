@@ -125,6 +125,7 @@ class ChatPanel {
       case "show-sessions": void vscode.commands.executeCommand("workbench.view.extension.climber"); return;
       case "open-config": void (m.which === "relay" ? openRelayConfig() : openConfig()); return;
       case "belay-offer": if (typeof m.sessionId === "string" && Array.isArray(m.files)) void offerBelay((x, p) => client.call(x, p), belayFs, m.sessionId, m.files.map(String), m.force === true); return;
+      case "pair-device": void vscode.commands.executeCommand("climber.pairPhone"); return;
       case "model-switched": {
         const r = m.result ?? {};
         const t = r.test ?? {};

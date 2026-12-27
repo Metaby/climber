@@ -9,8 +9,8 @@
   const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   const CHECK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
   /** Climber release version: set by scripts/release.mjs, the same in every part of the repo. */
-  const VERSION = "0.5.1";
-  /** Slash commands, in the order the command list shows them. */
+  const VERSION = "0.5.2";
+  /** Slash commands, in the order the command list shows them. "needs": only listed where the host offers that callback. */
   const COMMANDS = [
     { name: "/clear", desc: "Archive this chat and start a fresh one in the same workspace." },
     { name: "/rename", arg: "<title>", desc: "Give this chat a new title." },
@@ -26,6 +26,7 @@
     { name: "/watchers", desc: "List this chat's timers and watchers." },
     { name: "/hooks", desc: "Show your hooks: your own commands that run at fixed moments." },
     { name: "/audit", desc: "Show the audit log kept on the workstation." },
+    { name: "/pair", needs: "onPair", desc: "Pair a phone or tablet: shows a one-time QR code and the paired devices." },
     { name: "/version", desc: "Show the version of each part of Climber and whether they match." },
     { name: "/id", desc: "Show this chat's session ID, ready to copy." },
     { name: "/think", arg: "<level>", desc: "Thinking level for this chat (the levels come from the model's config on the workstation)." },
@@ -167,9 +168,10 @@
     const send = h("button", "c-send", "Send");
     const suggest = h("div", "c-suggest"); suggest.setAttribute("role", "listbox"); suggest.hidden = true;
     composer.append(suggest, input, send);
+    const commands = COMMANDS.filter((c) => !c.needs || host[c.needs]);
     const hint = h("button", "c-hint");
     hint.title = "Show all commands";
-    hint.append(h("span", "k", "/"), h("span", null, COMMANDS.map((c) => c.name).join(" · ")));
+    hint.append(h("span", "k", "/"), h("span", null, commands.map((c) => c.name).join(" · ")));
     root.append(header, panel, log, status, ctx, composer, hint);
 
     const st = { pending: { mode: null, scope: null }, sessionId: null, meta: null, items: new Map(), approvals: new Map(), hunkMask: new Map(), panel: [], busy: false, status: null, workspaceOpen: true, readOnly: false };
@@ -1040,7 +1042,7 @@
       const shut = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
       const onKey = (e) => { if (e.key === "Escape") shut(); };
       const auto = st.meta && st.meta.approvalMode === "auto";
-      for (const c of COMMANDS) {
+      for (const c of commands) {
         const row = h("button", "row");
         const name = h("span", "name", c.name + (c.arg ? " " + c.arg : ""));
         const active = (c.name === "/auto" && auto) || (c.name === "/manual" && st.meta && !auto);
@@ -1222,6 +1224,11 @@
           localNotice(`Renamed to "${title}".`);
           return;
         }
+        case "/pair": {
+          if (!host.onPair) { localNotice("Pairing codes come from VS Code: type /pair in a chat there, then scan the code with the new device."); return; }
+          host.onPair();
+          return;
+        }
         case "/version": {
           const rows = [["This chat view", VERSION]];
           if (host.hostInfo) rows.push([host.hostInfo.name, host.hostInfo.version]);
@@ -1333,8 +1340,8 @@
       const v = input.value;
       if (st.readOnly || !/^\/\S*$/.test(v)) { hideSuggest(); return; }
       const q = v.toLowerCase();
-      const starts = COMMANDS.filter((c) => c.name.startsWith(q));
-      const list = starts.length ? starts : COMMANDS.filter((c) => c.name.includes(q.slice(1)));
+      const starts = commands.filter((c) => c.name.startsWith(q));
+      const list = starts.length ? starts : commands.filter((c) => c.name.includes(q.slice(1)));
       if (!list.length) { hideSuggest(); return; }
       sugList = list; sugSel = Math.min(sugSel, list.length - 1);
       suggest.textContent = "";

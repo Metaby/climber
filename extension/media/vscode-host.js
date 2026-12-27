@@ -22,6 +22,7 @@
     openDiff: (approval) => vscode.postMessage({ type: "open-diff", approval }),
     onMeta: (meta) => vscode.postMessage({ type: "meta", meta }),
     onLogo: () => vscode.postMessage({ type: "show-sessions" }),
+    onPair: () => vscode.postMessage({ type: "pair-device" }),
     openConfig: (which) => vscode.postMessage({ type: "open-config", which }),
     belayOffer: (sessionId, files, force) => vscode.postMessage({ type: "belay-offer", sessionId, files, force }),
     onModelSwitched: (r) => vscode.postMessage({ type: "model-switched", result: r }),

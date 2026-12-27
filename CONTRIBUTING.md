@@ -22,6 +22,9 @@ node scripts/check-public.mjs     # no keys, tokens or secret files in what you 
   ```
 
   Add `--only-branches main --release-tags` to let only `main` and release tags `vX.Y.Z` on it go out.
+- The check also reports long random strings (hex from 32 characters, base64 and the like from 24),
+  since a key may have no known format. If one is harmless test data, add the comment
+  `check-public: allow` to its line.
 - The wire protocol is described in `docs/PROTOCOL.md`; open items are in `docs/GAPS.md`.
 
 ## Versions and releases
@@ -30,11 +33,11 @@ The whole repository has one version ([SemVer](https://semver.org/); before 1.0 
 may change behaviour or the protocol). `npm test` checks that every place holding it agrees;
 never edit the numbers by hand.
 
-- Choosing the step: `patch` for fixes only; `minor` for new features, changed behaviour or a new
-  protocol number; `major` for 1.0 and, after it, for breaking changes.
-- Every change gets its own version, so every build that gets installed says what it is: raise it
-  in the same commit with `node scripts/release.mjs next <patch|minor|major>` (0.5.0 → 0.5.1 for a
-  fix, → 0.6.0 for a feature). `npm test` fails when code changed since the version was last set.
+- Every change gets its own version, so every build that gets installed says what it is: raise the
+  last digit in the same commit with `node scripts/release.mjs next patch` (0.5.1 → 0.5.2), for
+  fixes and features alike. `npm test` fails when code changed since the version was last set.
+- The middle digit (`next minor`) and the first (`next major`, for 1.0) change only by the
+  maintainer's decision.
 - Pushes to `main` are not releases. A release is a tag `vX.Y.Z`, made by
   `node scripts/release.mjs release` on a clean `main`: it adds a `CHANGELOG.md` section from the
   commit subjects since the last tag (try `--dry-run` first), commits `Release vX.Y.Z` and tags

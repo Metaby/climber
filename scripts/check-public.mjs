@@ -8,7 +8,9 @@
 //                                                 --release-tags, tags vX.Y.Z on an allowed
 //                                                 branch may go too
 //
-// Built-in rules find keys, tokens and secret files. Your own private words (domain, IPs, user
+// Built-in rules find keys, tokens and secret files, and any long random string (a key without a
+// known prefix). A line whose random string is harmless (test data) can say so with the comment
+// "check-public: allow"; the other rules still apply to it. Your own private words (domain, IPs, user
 // and host names) go in a blocklist outside the repository, one regular expression per line
 // (# comments): ~/.climber/public-blocklist and/or .git/info/public-blocklist. They are matched
 // case-insensitively against file contents, file names, added lines, commit messages and authors.
@@ -26,6 +28,37 @@ const RULES = [
   [/\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{32,}/, "API key (sk-...)"],
   [/\bAIza[0-9A-Za-z_-]{35}\b/, "Google API key"],
 ];
+
+/** Bits per character: random strings are high, words and repeated patterns low. */
+function entropy(s) {
+  const n = new Map();
+  for (const c of s) n.set(c, (n.get(c) ?? 0) + 1);
+  let e = 0;
+  for (const c of n.values()) e -= (c / s.length) * Math.log2(c / s.length);
+  return e;
+}
+
+/** Long random strings: hex from 32 characters, base64/base64url and the like from 24. */
+const RANDOM_STRING = {
+  exec(line) {
+    if (/check-public: allow\b/.test(line)) return null;
+    for (const m of line.matchAll(/[A-Za-z0-9+/_-]{24,}/g)) {
+      const s = m[0], before = line.slice(0, m.index);
+      if (/^\s*\+?\s*"integrity": "$/.test(before) && /^sha\d+-/.test(s)) continue; // package-lock.json
+      if (/^(89504e470d0a1a0a|iVBORw0KGgo)/.test(s)) continue; // a PNG picture
+      if (/^[0-9a-f]{40}$/.test(s) && /(\bcommit |^object |uses: \S+@)$/.test(before)) continue; // a git commit (also a tag's object line)
+      const hex = /(?<![A-Za-z0-9])(?:[0-9a-f]{32,}|[0-9A-F]{32,})(?![A-Za-z0-9])/.exec(s);
+      if (hex && entropy(hex[0]) > 3) return [masked(hex[0])];
+      if (/[a-z]/.test(s) && /[A-Z]/.test(s) && /\d/.test(s) && entropy(s) > 3.7) return [masked(s)];
+    }
+    return null;
+  },
+  test(line) { return this.exec(line) !== null; },
+};
+/** Enough to find it, not the key itself: CI logs are public. */
+const masked = (s) => `${s.slice(0, 6)}..., ${s.length} characters`;
+RULES.push([RANDOM_STRING, "long random string, maybe a key"]);
+
 const SECRET_FILES = /(^|\/)(\.env(\..+)?|id_rsa|id_ed25519|relay\.key|.*\.(pem|key|p12|pfx|db|sqlite|sqlite3))$/i;
 const ALLOWED_FILES = /(^|\/)\.env\.example$/i;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;

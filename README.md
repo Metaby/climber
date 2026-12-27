@@ -106,7 +106,7 @@ sit behind an extra login if you have one.
 
 ### Device
 
-**Climber: Pair Device** shows a QR code (one-time, 5 minutes). Scan it, open the page, then "Add to
+**Climber: Pair Device** (or `/pair` in a VS Code chat) shows a QR code (one-time, 5 minutes). Scan it, open the page, then "Add to
 Home Screen". Unpair devices in the same panel; they are disconnected at once.
 
 ## Security model
@@ -136,7 +136,7 @@ Home Screen". Unpair devices in the same panel; they are disconnected at once.
 
 ## Slash commands
 
-`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/config-local` `/config-relay` `/status` `/timer every 5m for 2h <task>` `/watchers` `/hooks` `/audit` `/version` `/id` `/think [level]` `/auto` `/allowall` `/manual` `/scope [project|computer]`
+`/clear` `/rename` `/compact` `/rewind` `/model` `/belay` `/memory` `/config-local` `/config-relay` `/status` `/timer every 5m for 2h <task>` `/watchers` `/hooks` `/audit` `/pair` `/version` `/id` `/think [level]` `/auto` `/allowall` `/manual` `/scope [project|computer]`
 — type `/` for suggestions with explanations, or tap the command hint under the input for the list.
 
 ## Repository
