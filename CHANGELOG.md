@@ -3,6 +3,10 @@
 All notable changes to Climber. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0 a minor version may change behaviour or the protocol.
 
+## [0.5.3] - 2026-12-27
+
+- 0.5.3: subagents wait in a queue and open as their own chat; the status line shows the model reading the prompt; progress bars only for measured progress
+
 ## [0.5.2] - 2026-12-27
 
 - 0.5.2: /pair in VS Code chats, copy the pairing link; the public check finds unknown keys
