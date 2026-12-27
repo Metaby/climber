@@ -36,6 +36,7 @@ never edit the numbers by hand.
 - Every change gets its own version, so every build that gets installed says what it is: raise the
   last digit in the same commit with `node scripts/release.mjs next patch` (0.5.1 → 0.5.2), for
   fixes and features alike. `npm test` fails when code changed since the version was last set.
+  What ships nowhere keeps the version: Markdown, the workflows in `.github/` and `scripts/`.
 - The middle digit (`next minor`) and the first (`next major`, for 1.0) change only by the
   maintainer's decision.
 - Pushes to `main` are not releases. A release is a tag `vX.Y.Z`, made by

@@ -5,7 +5,8 @@
 // installed says what it is. Releases tag the version main carries.
 //
 //   node scripts/release.mjs check [--tag vX.Y.Z]   every version spot agrees (and matches the tag);
-//       code changed since the last version change means the version must be raised
+//       code that ships changed since the last version change means the version must be raised
+//       (Markdown, .github/ and scripts/ do not count: they ship nowhere)
 //   node scripts/release.mjs next <patch|minor|major>
 //       raise the version for the change at hand (patch: a fix; minor: a feature or changed
 //       behaviour; major: 1.0, and later breaking changes). Commit it with the change.
@@ -92,10 +93,13 @@ function lastVersionChange() {
   } catch { return null; }
 }
 
-/** Files other than Markdown changed since a commit, committed or not. */
+/** What ships nowhere: Markdown, the GitHub workflows and these repository scripts. */
+const NOT_SHIPPED = /(\.md$|^\.github\/|^scripts\/)/i;
+
+/** Files that ship (in the extension, sidecar, relay or device app) changed since a commit, committed or not. */
 function codeChangedSince(rev) {
   const out = execFileSync("git", ["diff", "--name-only", rev], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  return out.split("\n").map((f) => f.trim()).filter((f) => f && !/\.md$/i.test(f));
+  return out.split("\n").map((f) => f.trim()).filter((f) => f && !NOT_SHIPPED.test(f));
 }
 
 const newer = (x, y) => { const [a, b] = [x, y].map((v) => v.split(".").map(Number)); return a[0] > b[0] || (a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] > b[2]))); };
