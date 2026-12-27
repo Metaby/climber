@@ -19,13 +19,14 @@ export type TranscriptItem =
   | { id: string; kind: "question"; text: string; options?: string[]; at: number; answer?: string }
   | {
       id: string; kind: "tool"; at: number; name: string; title: string;
-      status: "running" | "waiting" | "ok" | "error" | "denied";
+      /** `queued`: a subagent waiting for its turn (the engine's limit of parallel subagents). */
+      status: "queued" | "running" | "waiting" | "ok" | "error" | "denied";
       summary: string; detail?: string; command?: string; path?: string; diff?: DiffLine[];
       /** A picture shown with the row (a stored screenshot, attach_image): a blob, fetched on demand. */
       imageRef?: ImageRef;
       /** Older sessions kept the picture inline (data URL); moved to a blob when the session loads. */
       image?: string;
-      /** Subagent attribution (nested display). */
+      /** The subagent of a spawn_subagent row: its session (clients can open it) and its task. */
       subagent?: { id: string; task: string };
       /** Who approved it, when it needed approval: auto mode, the side model, or the user. */
       approvedBy?: "auto" | "side-model" | "user" | "all" | "timer";
@@ -41,19 +42,19 @@ export type TranscriptItem =
 
 export interface StatusEntry {
   at: number; phase: string; text: string;
-  /** Progress in percent when the text names one (shown as a bar). */
+  /** Progress in percent, shown as a bar: only a value the agent or a status check gave on purpose. */
   progress?: number;
 }
 
-/**
- * Progress for a bar: a percentage at the very start of a status line ("62 % · 18/29 GB", the form
- * status checks answer in). A percentage elsewhere ("humidity 87%") is not progress.
- */
-export function progressOf(text: string): number | undefined {
-  const m = /^\s*(?:DONE:?\s*)?(\d{1,3}(?:[.,]\d+)?)\s?%/i.exec(text);
-  if (!m) return undefined;
-  const v = Number(m[1].replace(",", "."));
-  return v >= 0 && v <= 100 ? v : undefined;
+/** What may become a progress bar, as the model is told (update_status and status timer checks). */
+export const PROGRESS_RULE = "Give a percentage only for measured progress: work done out of a known total (bytes, files, tests, items) "
+  + "or steps of a plan fixed in advance. Never an estimate; when the total is unknown, give none.";
+
+/** A given progress value as a percentage 0-100, or undefined when it is missing or not one. */
+export function percent(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === "" || typeof v === "boolean") return undefined;
+  const n = typeof v === "number" ? v : Number(String(v).trim().replace(",", "."));
+  return Number.isFinite(n) && n >= 0 && n <= 100 ? n : undefined;
 }
 
 /** A short name for a timer from its task: the first words, at most about 32 characters. */
@@ -236,12 +237,14 @@ export class SessionStore {
 
   /** Debounced save; call after every change. */
   save(s: Session): void {
+    if (!this.sessions.has(s.id)) return; // deleted meanwhile: a turn that still winds down must not bring it back
     s.updatedAtMs = Date.now();
     if (this.saveTimers.has(s.id)) return;
     this.saveTimers.set(s.id, setTimeout(() => { this.saveTimers.delete(s.id); this.saveNow(s); }, 300));
   }
 
   saveNow(s: Session): void {
+    if (!this.sessions.has(s.id)) return;
     const t = this.saveTimers.get(s.id);
     if (t) { clearTimeout(t); this.saveTimers.delete(s.id); }
     const file = join(this.dir, `${s.id}.json`);

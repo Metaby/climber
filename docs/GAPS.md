@@ -13,7 +13,8 @@ memory and the gateway tools' instructions.
 Undo), shell (Git Bash or PowerShell, timeout, cancel), remember, skills, MCP tools from the relay
 (read-only ones without approval; write tools need approval bound to tool + arguments),
 `ask_user` (questions with answer buttons and push), `attach_image` (shows a workspace image in
-the chat and to vision models), subagents (parallel up to the per-model limit;
+the chat and to vision models), subagents (parallel up to the per-model limit,
+the rest in one queue for all chats; each with its own chat to open and stop;
 per model "wait" for reports, the default, or "continue" with reports arriving later), timers and
 watchers (time, file, process, URL; notify only; persisted; queued while busy or paused), status
 panel (`update_status`; periodic updates as status timers, `/timer`, with a Status overview in VS Code and on the device), screenshots (vision models; project windows
@@ -23,7 +24,8 @@ tabs; others approved for that exact window outside auto mode; ephemeral unless 
 **Robustness**: the write guard remembers the agent's file reads across sidecar restarts; a VS
 Code window that finds an older sidecar while an agent works waits until it is idle before
 replacing it; the extension keeps reconnecting after a lost connection; the status line shows a
-live tokens/s figure and the progress of long tool calls; devices say clearly when no VS Code
+live tokens/s figure, the progress of long tool calls and, with llama.cpp engines, how far the model is
+with reading the prompt (percent and tokens/s; after an engine restart it reads all of it); devices say clearly when no VS Code
 window is connected.
 
 **Approvals**: manual by default; auto per session after a confirmation (chip or `/auto`): edits

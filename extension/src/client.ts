@@ -124,6 +124,9 @@ export class SidecarClient {
     this.closedByUs = false;
     sock.on("data", (chunk: Buffer) => {
       this.buf += chunk.toString("utf8");
+      // Whoever waits for a reply goes on only after this handler: events behind that reply in the
+      // same chunk wait too, so they do not overtake it (a chat being opened while it works).
+      let answered = false;
       let idx: number;
       while ((idx = this.buf.indexOf("\n")) >= 0) {
         const line = this.buf.slice(0, idx).trim();
@@ -134,13 +137,14 @@ export class SidecarClient {
         if (msg.id !== undefined && this.pending.has(msg.id)) {
           const p = this.pending.get(msg.id)!;
           this.pending.delete(msg.id);
+          answered = true;
           msg.error ? p.reject(new Error(msg.error.message)) : p.resolve(msg.result);
         } else if (msg.method === "model" && msg.params) {
           this.model = msg.params.model;
           this.onModel(this.model);
         } else if (msg.method === "event" && msg.params) {
           const { sessionId, ...ev } = msg.params;
-          this.onEvent(sessionId, ev);
+          if (answered) setImmediate(() => this.onEvent(sessionId, ev)); else this.onEvent(sessionId, ev);
         }
       }
     });

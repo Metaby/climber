@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSidecar, type Client, type SidecarOptions } from "../server.js";
@@ -478,6 +478,32 @@ test("context usage is updated while the model is still generating", async () =>
   assert.ok(used.includes(estimate + 5000), `estimate + generated tokens while generating (${used})`);
 });
 
+test("status: waiting for the model, reading the prompt with its progress, then thinking", async () => {
+  const pause = () => new Promise((r) => setTimeout(r, 150)); // let the status flush
+  const llm: Llm = {
+    info: { baseUrl: "fake", id: "fake", contextSize: 100_000, vision: false },
+    async stream(_m: ChatMessage[], _t: unknown, h: StreamHandlers) {
+      h.onPrompt?.({ total: 50_000, cached: 10_000, processed: 10_000, ms: 0 }); await pause();
+      h.onPrompt?.({ total: 50_000, cached: 10_000, processed: 20_000, ms: 8000 }); await pause();
+      h.onReasoning?.("let me see"); await pause();
+      h.onContent?.("done"); await pause();
+      return { content: "done", reasoning: "let me see", finishReason: "stop", promptTokens: 50_000, completionTokens: 5, tokPerSec: 50, toolCalls: [] };
+    },
+  } as any;
+  const t = setup(llm);
+  await t.prompt(await t.newSession(), "hi");
+  const seen = t.events.filter((e) => e.type === "status").map((e: any) => e.status);
+  const lines = seen.map((s) => s.line).filter((l, i, a) => l && l !== a[i - 1]);
+  assert.deepEqual(lines, ["starting…", "waiting for the model…", "reading the prompt… 0% · 0 of 40k tokens",
+    "reading the prompt… 25% · 1,250 tokens/s · 10k of 40k tokens", "let me see", "writing…"]);
+  const at = (re: RegExp) => seen.find((s) => re.test(s.line));
+  assert.deepEqual(at(/25%/).reading, { done: 10_000, total: 40_000, cached: 10_000, pct: 25, tokPerSec: 1250 });
+  assert.equal(at(/25%/).phase, "reading");
+  assert.equal(at(/25%/).ctx.used, 50_000, "the exact size of the prompt");
+  assert.equal(at(/let me see/).phase, "thinking");
+  assert.ok(!at(/let me see/).reading && !at(/writing/).reading, "gone once the model answers");
+});
+
 test("session list: waiting for approval / question, last model; search finds titles and text", async () => {
   const llm = new FnLlm((_m, n) => n === 0 ? { calls: [{ name: "ask_user", args: { question: "Tabs or spaces?" } }] }
     : n === 1 ? { calls: [{ name: "run_shell", args: { command: "echo hi" } }] } : { content: "done" });
@@ -557,7 +583,8 @@ test("status timer: checks go to the status panel, approvals are remembered, ski
     const last = contentText(m[m.length - 1].content as any);
     if (/Status check from your timer/.test(last)) { checks++; return { calls: [{ name: "run_shell", args: { command: "echo 62" } }] }; }
     if (m[m.length - 1].role === "tool" && m.some((x) => /Status check from your timer/.test(contentText(x.content as any)))) {
-      return { content: checks >= 2 ? "DONE: download finished, 29.7 GB" : "62 % · 18.4/29.7 GB" };
+      // The first check gives no PROGRESS line, so its "62 %" must not become a bar; the last one gives one first.
+      return { content: checks >= 2 ? "PROGRESS: 100 %\nDONE: download finished, 29.7 GB" : "62 % · 18.4/29.7 GB" };
     }
     return { content: "ok, downloading qwen5.gguf" };
   });
@@ -572,7 +599,7 @@ test("status timer: checks go to the status panel, approvals are remembered, ski
   await t.sidecar.watchers.tick(Date.now() + 61_000); await settle();
   let r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
   assert.equal(r.panel.at(-1).text, "62 % · 18.4/29.7 GB");
-  assert.equal(r.panel.at(-1).progress, 62, "a leading percentage becomes a progress bar");
+  assert.equal(r.panel.at(-1).progress, undefined, "no bar guessed from a timer's line");
   assert.equal(r.panel.at(-1).phase, "⏰ Download", "short name from the task");
   const row = r.items.find((i: any) => i.name === "status_timer");
   assert.equal(row.title, "⏰ Download");
@@ -589,6 +616,7 @@ test("status timer: checks go to the status panel, approvals are remembered, ski
   assert.equal(asked, 1, "approved before: not asked again");
   r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
   assert.equal(r.panel.at(-1).text, "download finished, 29.7 GB");
+  assert.equal(r.panel.at(-1).progress, 100, "the check's own PROGRESS line is the bar, wherever it stands");
   assert.equal(t.sidecar.watchers.get(timer.id), undefined, "DONE stopped the timer");
   assert.equal(r.items.find((i: any) => i.name === "status_timer").timer.ended, "finished");
   const ov = (await t.sidecar.handle(t.client, { method: "status/overview", params: {} })) as any;
@@ -599,18 +627,37 @@ test("status timer: checks go to the status panel, approvals are remembered, ski
 });
 
 test("status/dismiss removes one status entry or all of a chat's", async () => {
-  const llm = new FnLlm((_m, n) => (n === 0 ? { calls: [{ name: "update_status", args: { phase: "a", text: "first" } }, { name: "update_status", args: { phase: "b", text: "second", progress: 40 } }] } : { content: "ok" }));
+  const llm = new FnLlm((_m, n) => (n === 0 ? { calls: [{ name: "update_status", args: { phase: "a", text: "80 % first" } }, { name: "update_status", args: { phase: "b", text: "second", progress: 40 } }] } : { content: "ok" }));
   const t = setup(llm);
   const id = await t.newSession();
   await t.prompt(id, "go");
   let r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
   assert.equal(r.panel.length, 2);
+  assert.equal(r.panel[0].progress, undefined, "no bar guessed from the text");
   assert.equal(r.panel[1].progress, 40, "explicit progress");
-  assert.deepEqual(await t.sidecar.handle(t.client, { method: "status/dismiss", params: { sessionId: id, at: r.panel[0].at, text: "first" } }), { removed: 1 });
+  assert.deepEqual(await t.sidecar.handle(t.client, { method: "status/dismiss", params: { sessionId: id, at: r.panel[0].at, text: "80 % first" } }), { removed: 1 });
   r = (await t.sidecar.handle(t.client, { method: "session/open", params: { sessionId: id } })) as any;
   assert.deepEqual(r.panel.map((e: any) => e.text), ["second"]);
   await t.sidecar.handle(t.client, { method: "status/dismiss", params: { sessionId: id } });
   assert.equal(((await t.sidecar.handle(t.client, { method: "status/overview", params: {} })) as any).sessions.length, 0, "no card left");
+});
+
+test("timer bars guessed by older versions are removed once; deliberate bars stay", async () => {
+  const t = setup(new FnLlm(() => ({ content: "ok" })));
+  const id = await t.newSession();
+  const s = t.sidecar.store.get(id)!;
+  s.panel = [{ at: 1, phase: "⏰ Download", text: "62 % · 18/29 GB", progress: 62 }, { at: 2, phase: "benchmarking", text: "3 of 8", progress: 37.5 }];
+  t.sidecar.store.saveNow(s);
+  const marker = join(t.dataDir, "status-bars-deliberate");
+  assert.ok(existsSync(marker), "a new data folder needs no cleanup later");
+  rmSync(marker); // as on a laptop that ran an older version
+  const again = createSidecar({ dataDir: t.dataDir, version: "0.3.0", build: "test", getLlm: async () => null, watcherIntervalMs: null });
+  assert.deepEqual(again.store.get(id)!.panel!.map((e) => e.progress), [undefined, 37.5], "the timer's guessed bar is gone, the agent's stays");
+  const later = again.store.get(id)!;
+  later.panel = [...later.panel!, { at: 3, phase: "⏰ Download", text: "20/29 GB", progress: 69 }];
+  again.store.saveNow(later);
+  const third = createSidecar({ dataDir: t.dataDir, version: "0.3.0", build: "test", getLlm: async () => null, watcherIntervalMs: null });
+  assert.equal(third.store.get(id)!.panel!.at(-1)!.progress, 69, "a deliberate timer bar survives the next start");
 });
 
 test("a folder removed from a VS Code window is no longer open for the phone", async () => {

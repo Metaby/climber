@@ -67,6 +67,11 @@ Per-model settings on the relay (`relay.config.json`, per engine or in `models.d
 subagents run, the main agent `"wait"`s for their reports (default) or `"continue"`s and gets each
 report later.
 
+`maxParallelSubagents` is how many subagents work at the same time, across all chats. The agent may
+start more: the others wait in a queue and run in the order they were started, each as soon as a
+place is free. With `1` they work one after the other. **Open** on a subagent's row shows its own chat,
+live, with its approvals; **Stop** there ends only that subagent (or takes it out of the queue).
+
 Workspace rules: the device can only start or continue chats in a folder that a VS Code window has
 open. When one of several windows closes, only that window's running chats pause (they resume when the
 folder is opened again); the others go on. With `runWithoutVsCode`, nothing pauses. After a reboot,

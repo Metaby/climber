@@ -6,7 +6,7 @@ import { encodeMessage, NdjsonDecoder } from "./ndjson.js";
 import { Agent, type SessionEvent, type SideModel } from "./agent.js";
 import { Approvals } from "./approvals.js";
 import { Journal, journalPath } from "./journal.js";
-import { meta, progressOf, SessionStore, type Session } from "./sessions.js";
+import { meta, SessionStore, type Session } from "./sessions.js";
 import type { Llm, ModelInfo } from "./llm.js";
 import { RelayClient } from "./relayClient.js";
 import { addMemory } from "./memory.js";
@@ -34,6 +34,8 @@ export interface Client {
   since?: number;
   /** Session ids this client follows, or "all" (relay: devices see every session). */
   subs: Set<string> | "all";
+  /** Working subagents whose own chat a device has open (relay client: it follows all chats, but not every subagent). */
+  subViews?: Set<string>;
   workspaces: Set<string>;
   sendEvent: (sessionId: string, ev: SessionEvent) => void;
   /** Messages outside any session (the model changed). */
@@ -158,6 +160,15 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
     }
   };
 
+  /** A subagent's own chat goes only to clients that opened it: its row in the parent's chat is enough for the rest. */
+  const emitSub = (sessionId: string, ev: SessionEvent) => {
+    for (const c of clients) {
+      if (!(c.subs === "all" ? c.subViews?.has(sessionId) : c.subs.has(sessionId))) continue;
+      try { c.sendEvent(sessionId, ev); } catch { /* client gone */ }
+      if (ev.type === "status" && !ev.status.busy) c.subViews?.delete(sessionId); // finished
+    }
+  };
+
   // Tell every window when the model changes, whoever switched it (Climber, the device, the
   // workstation's own panel); a periodic check notices switches made outside Climber.
   let modelKey = "";
@@ -195,16 +206,16 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   };
   const isOpen = (root: string) => openWorkspaces().some((w) => w === "*" || norm(w) === norm(root));
 
-  // Status entries saved before 2026-12-23 21:50 UTC took any percentage as progress ("humidity 87%"):
-  // recompute them with today's rule (only a leading percentage). Later entries keep theirs.
-  for (const s of store.all()) {
-    let changed = false;
-    for (const e of s.panel ?? []) {
-      if (e.progress === undefined || e.at >= Date.parse("2026-12-23T21:50:00Z")) continue;
-      const p = progressOf(e.text);
-      if (p !== e.progress) { if (p === undefined) delete e.progress; else e.progress = p; changed = true; }
+  // A bar shows only a percentage given on purpose. Status timer entries saved by older versions carry a bar
+  // guessed from their text (or a full one on DONE): take those away, once, so later deliberate ones stay.
+  const barsFixed = join(opts.dataDir, "status-bars-deliberate");
+  if (!existsSync(barsFixed)) {
+    for (const s of store.all()) {
+      let changed = false;
+      for (const e of s.panel ?? []) if (e.progress !== undefined && e.phase.startsWith("⏰")) { delete e.progress; changed = true; }
+      if (changed) store.saveNow(s);
     }
-    if (changed) store.saveNow(s);
+    writeFileSync(barsFixed, `Status timer bars guessed by older versions were removed on ${new Date().toISOString()}.\n`);
   }
 
   const watchers = new Watchers(opts.dataDir,
@@ -224,7 +235,7 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
   });
 
   const agent = new Agent({
-    store, approvals, journal, emit, memory, getLlm, relay, watchers, snapshots, hooks, configs, blobs,
+    store, approvals, journal, emit, emitSub, memory, getLlm, relay, watchers, snapshots, hooks, configs, blobs,
     isWorkspaceOpen: isOpen,
     sideModel: opts.sideModel, compactionPct: opts.compactionPct,
     maxParallelSubagents: opts.maxParallelSubagents, retryBaseMs: opts.retryBaseMs,
@@ -367,7 +378,9 @@ export function createSidecar(opts: SidecarOptions): Sidecar {
       }
       case "session/open": {
         const s = requireSession(p.sessionId);
+        agent.sendPending(s.id);
         if (client.subs !== "all") client.subs.add(s.id);
+        else if (s.parentId && agent.isBusy(s.id)) (client.subViews ??= new Set()).add(s.id);
         return {
           session: meta(s), items: s.items, status: agent.status(s.id), panel: s.panel ?? [],
           approvals: agent.pendingApprovals(s.id), workspaceOpen: isOpen(s.workspaceRoot),

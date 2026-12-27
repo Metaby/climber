@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { connect } from "node:net";
 import { createSidecar, listenOnPipe, type Client } from "../server.js";
 import type { ChatMessage, Llm, StreamHandlers, StreamResult, ToolSpec } from "../llm.js";
-import { HttpLlm } from "../llm.js";
+import { discoverModel, HttpLlm } from "../llm.js";
 import type { SessionEvent } from "../agent.js";
 import { Approvals } from "../approvals.js";
 import { lineDiff } from "../diff.js";
@@ -245,6 +245,34 @@ test("HttpLlm parses streamed reasoning, content, tool calls and timings", async
   assert.equal(r.toolCalls[0].function.arguments, "{\"path\":\".\"}");
   assert.equal(r.promptTokens, 676);
   assert.equal(r.tokPerSec, 101.5);
+});
+
+test("prompt progress: asked only of llama.cpp engines, and parsed", async () => {
+  const props: Record<string, unknown> = {
+    "http://llama/props": { default_generation_settings: { n_ctx: 4096 } },
+    "http://other/props": { error: "Unexpected endpoint" }, // LM Studio answers 200 to any path
+  };
+  const sent: any[] = [];
+  const fetchFn = (async (url: string, init?: any) => {
+    if (url.endsWith("/v1/models")) return Response.json({ data: [{ id: "m" }] });
+    if (url in props) return Response.json(props[url]);
+    sent.push(JSON.parse(init.body));
+    const chunks = [
+      { choices: [{ delta: { role: "assistant", content: null } }], prompt_progress: { total: 5000, cache: 1000, processed: 1000, time_ms: 0 } },
+      { choices: [{ delta: { role: "assistant", content: null } }], prompt_progress: { total: 5000, cache: 1000, processed: 3000, time_ms: 2000 } },
+      { choices: [{ delta: { content: "Hi" }, finish_reason: "stop" }] },
+    ];
+    return new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n");
+  }) as unknown as typeof fetch;
+  const got: unknown[] = [];
+  for (const host of ["llama", "other"]) {
+    const info = await discoverModel([`http://${host}/v1`], fetchFn);
+    const r = await new HttpLlm(info!, fetchFn).stream([], [], host === "llama" ? { onPrompt: (p) => got.push(p) } : {});
+    assert.equal(r.content, "Hi");
+  }
+  assert.equal(sent[0].return_progress, true);
+  assert.ok(!("return_progress" in sent[1]));
+  assert.deepEqual(got, [{ total: 5000, cached: 1000, processed: 1000, ms: 0 }, { total: 5000, cached: 1000, processed: 3000, ms: 2000 }]);
 });
 
 test("pipe protocol: initialize, session/new, prompt with streamed events", async () => {

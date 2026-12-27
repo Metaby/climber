@@ -103,6 +103,30 @@ button { font: inherit; color: inherit; }
 .c-diff .add { background: var(--add-bg); color: #b5e3c7; } .c-diff .del { background: var(--del-bg); color: #f2c0b8; }
 .c-diff .hunk { color: var(--faint); background: var(--panel); }
 
+.c-row.queued .glyph, .c-row.queued .ttl { color: var(--faint); }
+
+/* Subagents: the bar while some work or wait, and a subagent's own chat over its parent's */
+.c-subs { flex: none; display: flex; align-items: center; gap: 12px; margin: 4px 14px 2px; padding: 5px 10px; font: inherit; font-size: 12px; color: var(--muted); background: var(--panel); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; text-align: left; white-space: nowrap; overflow: hidden; }
+.c-subs[hidden] { display: none; }
+.c-subs:hover { background: var(--panel2); }
+.c-subs .lbl { color: var(--text); font-weight: 600; }
+.c-subs .n.running { color: var(--accent); } .c-subs .n.waiting { color: var(--warn); }
+.c-subs .go { margin-left: auto; color: var(--accent); }
+.c-sub { background: var(--bg); border: 1px solid var(--border); border-radius: 12px; width: min(1000px, 100%); height: 100%; display: flex; flex-direction: column; overflow: hidden; }
+.c-sub > .head { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--border); }
+.c-sub > .head > .c-btn { flex: none; padding: 3px 12px; font-size: 12.5px; }
+.c-sub .tabs { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+.c-sub .tab { flex: 0 1 auto; min-width: 110px; max-width: 320px; display: flex; align-items: center; gap: 6px; padding: 5px 10px; font: inherit; font-size: 12.5px; color: var(--muted); background: none; border: 0; border-radius: 7px; cursor: pointer; }
+.c-sub .tab:hover { background: var(--panel2); } .c-sub .tab.sel { background: var(--raise); color: var(--text); }
+.c-sub .tab .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-sub .tab .glyph { flex: none; font-size: 11px; color: var(--faint); }
+.c-sub .tab.running .glyph { color: var(--accent); } .c-sub .tab.waiting .glyph { color: var(--warn); }
+.c-sub .tab.ok .glyph { color: var(--ok); } .c-sub .tab.error .glyph { color: var(--danger); }
+.c-sub > .view { flex: 1; min-height: 0; display: flex; flex-direction: column; padding-bottom: 8px; }
+.c-isview > .c-header, .c-isview > .c-panel, .c-isview > .c-composer, .c-isview > .c-hint { display: none; }
+.c-empty .task { margin-top: 10px; max-width: 560px; white-space: pre-wrap; word-break: break-word; color: var(--muted); }
+@media (max-width: 640px) { .c-overlay.c-subov { padding: 0; } .c-sub .tabs { scrollbar-width: none; } .c-sub { border: 0; border-radius: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); } }
+
 /* Approval card */
 .c-approval { margin: 6px 0 4px 24px; border: 1px solid var(--accent); border-radius: 10px; padding: 10px 12px; background: #263646; }
 .c-approval .q { font-weight: 600; margin-bottom: 6px; }
@@ -138,6 +162,10 @@ button { font: inherit; color: inherit; }
 /* Status line, context bar, composer */
 .c-status { flex: none; display: flex; align-items: center; gap: 8px; padding: 5px 14px 3px; font-size: 12px; color: var(--muted); min-height: 24px; }
 .c-status .line { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.c-read { flex: none; width: 72px; height: 4px; border-radius: 2px; background: rgba(127, 179, 213, .18); overflow: hidden; }
+.c-read[hidden] { display: none; }
+@media (max-width: 560px) { .c-read:not([hidden]) + .meta { display: none; } } /* narrow: the percentage matters more */
+.c-read i { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 2px; transition: width .3s ease; }
 .c-status .meta { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
 .c-spin { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--accent); border-right-color: transparent; animation: c-spin .8s linear infinite; visibility: hidden; }
 .c-spin.on { visibility: visible; }

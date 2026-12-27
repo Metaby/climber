@@ -44,6 +44,8 @@
       if (!r.ok) throw new Error(`relay ${r.status}`);
       return URL.createObjectURL(await r.blob());
     },
+    // A chat as the workstation has it (a subagent's, while the laptop is offline).
+    savedChat: (id) => relayGet(`/history/${encodeURIComponent(id)}`),
     onLogo: openDrawer,
     onNewSession: openDrawer,
     persist: (s) => localStorage.setItem("climber.session", s.sessionId || ""),

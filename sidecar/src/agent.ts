@@ -1,9 +1,9 @@
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
-import { contentText, type ChatMessage, type ContentPart, type Llm, type StreamResult } from "./llm.js";
+import { contentText, type ChatMessage, type ContentPart, type Llm, type PromptProgress, type StreamResult } from "./llm.js";
 import type { Journal } from "./journal.js";
 import { Approvals, type Decision, type PendingApproval } from "./approvals.js";
-import { meta, progressOf, shortLabel, transcriptText, type Session, type SessionMeta, type SessionStore, type StatusEntry, type TranscriptItem } from "./sessions.js";
+import { meta, percent, PROGRESS_RULE, shortLabel, transcriptText, type Session, type SessionMeta, type SessionStore, type StatusEntry, type TranscriptItem } from "./sessions.js";
 import { prepareCall, toolSpecs, Workspace, type ApprovalInfo, type ExtraTool, type PreparedCall, type ToolHost, type ToolOutput } from "./tools.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { loadSkills } from "./skills.js";
@@ -16,16 +16,19 @@ import { configLabel, configWhich, editConfigText, maskSecrets, MASK, type Confi
 import { lineDiff } from "./diff.js";
 import { isTransient, sleep, withRetry } from "./retry.js";
 import { judgeLoop, LoopCheck, type LoopSign } from "./loops.js";
+import { SubagentQueue } from "./subagentQueue.js";
 import type { BlobStore } from "./blobs.js";
 import { clipOutput, hookLabel, hooksFor, matchesFile, runHook, type Hook, type HookEvent, type HookResult, type HookSet } from "./hooks.js";
 
 export interface SessionStatus {
   busy: boolean;
-  phase: "idle" | "thinking" | "writing" | "tool" | "approval" | "compacting" | "waiting" | "checking";
+  phase: "idle" | "reading" | "thinking" | "writing" | "tool" | "approval" | "compacting" | "waiting" | "checking" | "queued";
   line: string;
   ctx: { used: number; size: number; pct: number; threshold: number };
   tokPerSec: number | null;
   model: string | null;
+  /** Phase "reading", once the engine reports it: the tokens it has to read (without cached ones) and how far it is. */
+  reading?: { done: number; total: number; cached: number; pct: number; tokPerSec: number | null };
 }
 
 export type SessionEvent =
@@ -47,6 +50,8 @@ export interface AgentDeps {
   /** Current model; `fresh` skips any discovery cache (after a failure). */
   getLlm: (fresh?: boolean) => Promise<Llm | null>;
   emit: (sessionId: string, ev: SessionEvent) => void;
+  /** What happens in a subagent's own chat, for clients that opened it (its row in the parent's chat is told separately). */
+  emitSub?: (sessionId: string, ev: SessionEvent) => void;
   memory: { get: () => Promise<string>; add: (note: string) => Promise<void> };
   /** Side model (titles, auto approval), resolved per use: through the relay or direct. */
   sideModel?: () => Promise<SideModel | null>;
@@ -97,6 +102,8 @@ function findWorkspaceFile(root: string, name: string): string | null {
   return null;
 }
 
+/** "42s", "3m 05s"; nothing below a second. */
+const duration = (ms: number) => { const s = Math.round(ms / 1000); return s < 1 ? "" : s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`; };
 const newId = (p: string) => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 export { isTransient };
 
@@ -112,7 +119,7 @@ function recoverable(err: unknown): boolean {
   return !/model 40[1345]\b|no model available/i.test(m);
 }
 
-interface Run { abort: AbortController; status: SessionStatus; /** Messages the user sent while the turn runs (steering). */ steer?: string[]; /** Applied edits, also of subagents (turnEnd hooks). */ edits?: number }
+interface Run { abort: AbortController; status: SessionStatus; /** Messages the user sent while the turn runs (steering). */ steer?: string[]; /** Applied edits, also of subagents (turnEnd hooks). */ edits?: number; /** A subagent stopped together with its chat, not on its own. */ withChat?: boolean }
 /** "continue": go on with the turn as it stands (Resume after an error or a loop stop), no new message. */
 type TurnKind = "user" | "wake" | "resume" | "subagent" | "steer" | "continue";
 type ToolItem = Extract<TranscriptItem, { kind: "tool" }>;
@@ -126,29 +133,40 @@ export class Agent {
   /** Subagent sessions: their events are folded into the parent's tool row. */
   private redirect = new Map<string, (ev: SessionEvent) => void>();
   private childItem = new Map<string, { parentId: string; itemId: string }>();
-  /** Background subagents running per parent session (subagentMode "continue"). */
-  private background = new Map<string, number>();
-  /** Subagents whose run was aborted (no report is delivered for them). */
-  private cancelledChildren = new Set<string>();
+  /** Streamed text not sent to clients yet, per chat (it is sent in batches). */
+  private readonly unsent = new Map<string, () => void>();
+  /** All subagents of all chats, within the engine's limit. */
+  private readonly subagents: SubagentQueue;
   private mcpCache: { at: number; model: string; tools: any[]; instructions: string[] } | null = null;
   /** PIDs started by run_shell (free screenshot targets). */
 
-  constructor(private readonly d: AgentDeps) {}
+  constructor(private readonly d: AgentDeps) { this.subagents = new SubagentQueue(this.subagentLimit()); }
+
+  /** How many subagents may run at once with this model: its own setting, else the laptop's. */
+  private subagentLimit(info?: { maxParallelSubagents?: number }): number {
+    return SubagentQueue.valid(info?.maxParallelSubagents ?? this.d.maxParallelSubagents ?? 2);
+  }
 
   private emit(sessionId: string, ev: SessionEvent): void {
     const r = this.redirect.get(sessionId);
-    if (r) r(ev); else this.d.emit(sessionId, ev);
+    if (!r) { this.d.emit(sessionId, ev); return; }
+    r(ev);
+    if (ev.type === "item" || ev.type === "delta" || ev.type === "status") this.d.emitSub?.(sessionId, ev);
   }
 
   private audit(kind: string, detail: string): void {
     void this.d.relay?.audit(kind, detail).catch(() => {});
   }
 
+  /** Before a client reads the chat: send what it already contains, so the client does not get that text twice. */
+  sendPending(sessionId: string): void { this.unsent.get(sessionId)?.(); }
+
   isBusy(sessionId: string): boolean { return this.runs.has(sessionId); }
 
   /** The model changed (switch, or noticed by the periodic check): refresh idle sessions' status lines. */
   noteModel(info: { id: string; label?: string; contextSize: number; vision: boolean; compactionPct?: number; maxParallelSubagents?: number } | null): void {
     this.lastModel = info ? { id: info.label ?? info.id, contextSize: info.contextSize, vision: info.vision, compactionPct: info.compactionPct, maxParallelSubagents: info.maxParallelSubagents } : null;
+    if (info) this.subagents.limit = this.subagentLimit(info); // no model answering: the limit stays
     for (const s of this.d.store.all()) {
       if (!s.parentId && !s.archived && !this.runs.has(s.id)) this.emit(s.id, { type: "status", status: this.status(s.id) });
     }
@@ -408,10 +426,11 @@ export class Agent {
   cancel(sessionId: string): boolean {
     const run = this.runs.get(sessionId);
     let any = false;
-    // Subagents go with their parent, also those running in the background after its turn.
-    for (const [child, link] of this.childItem) {
+    // Subagents go with their parent: running, queued, and in the background after its turn.
+    for (const [child, link] of [...this.childItem]) {
       if (link.parentId !== sessionId) continue;
-      this.runs.get(child)?.abort.abort();
+      const r = this.runs.get(child);
+      if (r) { r.withChat = true; r.abort.abort(); }
       this.d.approvals.cancelSession(child);
       any = true;
     }
@@ -538,8 +557,9 @@ export class Agent {
     if (row) { row.status = "running"; this.updateItem(parent, row); }
     const prompt = `[Status check from your timer ${w.id} "${w.label ?? shortLabel(w.note)}" (every ${(w.everyMs ?? 60_000) / 60_000} min) — not typed by the user. Task: ${w.note}\n`
       + `Do only this check: use tools if needed, start nothing new, change nothing. Then answer with ONE short line for the status panel, at most 70 characters, `
-      + `the key number first and no name or explanation (the panel shows the timer's name), e.g. "62 % · 18.4/29.7 GB · 3.1 GB/s" or "build 3/5 · 4 tests failing". `
-      + `If the job is finished or cannot continue, start the line with "DONE:" and the timer stops.]`;
+      + `the key number first and no name or explanation (the panel shows the timer's name), e.g. "18.4/29.7 GB · 3.1 GB/s" or "build 3/5 · 4 tests failing". `
+      + `If the job is finished or cannot continue, start the line with "DONE:" and the timer stops. `
+      + `${PROGRESS_RULE} If you measured it, add a second line "PROGRESS: <percent>" with only the number; otherwise no second line.]`;
     let text = "";
     try { text = await this.turn(child, prompt, run, "subagent"); }
     catch (e) { text = `check failed: ${e instanceof Error ? e.message : String(e)}`; }
@@ -548,12 +568,16 @@ export class Agent {
       this.d.store.remove(child.id);
       void this.d.relay?.call("history/delete", { id: child.id }).catch(() => {}); // in case an older version mirrored it
     }
-    const first = (text.split("\n").map((l) => l.trim()).find(Boolean) ?? "no result").replace(/^[*_`]+|[*_`]+$/g, "");
+    const lines = text.split("\n").map((l) => l.trim().replace(/^[*_`]+|[*_`]+$/g, "")).filter(Boolean);
+    // The bar comes only from the check's own PROGRESS line, never from numbers in its status line.
+    const marked = lines.map((l) => /^PROGRESS:\s*(\S+?)\s*%?$/i.exec(l)).find(Boolean);
+    const progress = marked ? percent(marked[1]) : undefined;
+    const first = lines.find((l) => !/^PROGRESS:/i.test(l)) ?? "no result";
     const done = /^DONE\b:?/i.test(first);
     const line = first.replace(/^DONE\b:?\s*/i, "").slice(0, 300) || "done";
     const live = watchers.get(w.id) ?? w;
     live.checks = (live.checks ?? 0) + 1;
-    const entry: StatusEntry = { at: Date.now(), phase: `⏰ ${w.label ?? shortLabel(w.note)}`, text: line, ...(progressOf(line) !== undefined ? { progress: progressOf(line) } : done ? { progress: 100 } : {}) };
+    const entry: StatusEntry = { at: Date.now(), phase: `⏰ ${w.label ?? shortLabel(w.note)}`, text: line, ...(progress !== undefined ? { progress } : {}) };
     parent.panel = [...(parent.panel ?? []), entry].slice(-50);
     parent.lastStatusAt = entry.at;
     this.d.emit(parent.id, { type: "panel", entries: parent.panel });
@@ -575,7 +599,7 @@ export class Agent {
     if (this.runs.has(sessionId)) throw new Error("the agent is still working on this session; wait or cancel");
     const run: Run = {
       abort: new AbortController(),
-      status: { busy: true, phase: "thinking", line: "thinking…", ctx: this.ctx(s.contextTokens), tokPerSec: null, model: this.lastModel?.id ?? null },
+      status: { busy: true, phase: "thinking", line: "starting…", ctx: this.ctx(s.contextTokens), tokPerSec: null, model: this.lastModel?.id ?? null },
     };
     this.runs.set(sessionId, run);
     return this.turn(s, text, run, kind).finally(() => {
@@ -656,6 +680,7 @@ export class Agent {
 
   private setStatus(s: Session, run: Run, patch: Partial<SessionStatus>): void {
     Object.assign(run.status, patch);
+    if (run.status.phase !== "reading") delete run.status.reading;
     this.emit(s.id, { type: "status", status: { ...run.status } });
   }
 
@@ -745,6 +770,7 @@ export class Agent {
     let ok = true;
     if (!llm) { this.notice(s, "Cancelled.", "warn"); this.emit(s.id, { type: "turn-end", text: "", ok: false }); return ""; }
     this.lastModel = { id: llm.info.label ?? llm.info.id, contextSize: llm.info.contextSize, vision: llm.info.vision, compactionPct: llm.info.compactionPct, maxParallelSubagents: llm.info.maxParallelSubagents };
+    this.subagents.limit = this.subagentLimit(llm.info);
     run.status.model = llm.info.id;
     run.status.ctx = this.ctx(s.contextTokens);
     if (kind !== "subagent") s.model = llm.info.label ?? llm.info.id;
@@ -832,21 +858,17 @@ export class Agent {
           break;
         }
 
-        // Run the calls; consecutive spawn_subagent calls run in parallel (gateway limit).
+        // Run the calls. Consecutive spawn_subagent calls start together: the queue decides how many of
+        // them work at once, and the main agent goes on when the last one is done.
         const results: ToolRun[] = new Array(res.toolCalls.length);
-        const limit = Math.max(1, llm.info.maxParallelSubagents ?? this.d.maxParallelSubagents ?? 2);
         for (let i = 0; i < res.toolCalls.length;) {
           const call = res.toolCalls[i];
           if (signal.aborted) { results[i++] = { result: "[cancelled by the user]" }; continue; }
           if (call.function.name === "spawn_subagent") {
             let j = i;
             while (j < res.toolCalls.length && res.toolCalls[j].function.name === "spawn_subagent") j++;
-            for (let k = i; k < j; k += limit) {
-              const batch = res.toolCalls.slice(k, Math.min(j, k + limit));
-              const out = await Promise.all(batch.map((c) => this.runTool(s, run, host, c.function.name, c.function.arguments, signal)));
-              out.forEach((o, n) => { results[k + n] = o; });
-            }
-            i = j;
+            const out = await Promise.all(res.toolCalls.slice(i, j).map((c) => this.runTool(s, run, host, c.function.name, c.function.arguments, signal)));
+            for (const o of out) results[i++] = o;
           } else {
             results[i] = await this.runTool(s, run, host, call.function.name, call.function.arguments, signal);
             i++;
@@ -913,7 +935,7 @@ export class Agent {
     messages: ChatMessage[], tools: ReturnType<typeof toolSpecs>, signal: AbortSignal,
   ): Promise<StreamResult> {
     // Context while the call runs: the last exact count, or an estimate of what is sent, if larger.
-    const promptEstimate = Math.max(s.contextTokens, approxTokens(messages, tools));
+    let promptEstimate = Math.max(s.contextTokens, approxTokens(messages, tools));
     this.setStatus(s, run, { ctx: this.ctx(promptEstimate) });
     for (let attempt = 0; ; attempt++) {
       type TextItem = Extract<TranscriptItem, { kind: "thinking" | "assistant" }>;
@@ -929,11 +951,24 @@ export class Agent {
         this.setStatus(s, run, { line });
       };
       const schedule = () => { if (!flushTimer) flushTimer = setTimeout(flush, 80); };
+      const flushNow = () => { if (flushTimer) { clearTimeout(flushTimer); flush(); } };
+      this.unsent.set(s.id, flushNow);
       let preparing = "";
-      this.setStatus(s, run, { phase: "thinking", line: "thinking…" });
+      // Until the first token: the engine is busy with another request or reads the prompt (all of it
+      // after a restart or a model switch, which can take minutes). It only counts as thinking when it does.
+      this.setStatus(s, run, { phase: "reading", line: "waiting for the model…", reading: undefined });
       try {
         const res = await llm().stream(messages, tools, {
+          onPrompt: (p) => {
+            if (run.status.phase !== "reading") return;
+            const r = run.status.reading = readingState(p);
+            promptEstimate = p.total; // the exact count
+            run.status.ctx = this.ctx(p.total);
+            run.status.line = ["reading the prompt… " + r.pct + "%", r.tokPerSec ? `${Math.round(r.tokPerSec).toLocaleString("en-US")} tokens/s` : "", `${shortCount(r.done)} of ${shortCount(r.total)} tokens`].filter(Boolean).join(" · ");
+            schedule();
+          },
           onReasoning: (t) => {
+            if (run.status.phase === "reading") run.status.phase = "thinking";
             if (!live.thinking) live.thinking = this.addItem(s, { id: newId("t"), kind: "thinking", text: "", at: Date.now() }) as TextItem;
             live.thinking.text += t; pending.think += t;
             reasoningTail = (reasoningTail + t).slice(-400);
@@ -956,11 +991,11 @@ export class Agent {
             schedule();
           },
         }, signal, { thinking: s.thinking });
-        if (flushTimer) { clearTimeout(flushTimer); flush(); }
+        flushNow();
         if (live.thinking || live.answer) this.d.store.save(s);
         return res;
       } catch (err) {
-        if (flushTimer) { clearTimeout(flushTimer); flush(); }
+        flushNow();
         if (signal.aborted || !isTransient(err)) throw err;
         // Drop the half-streamed output of the failed attempt.
         for (const it of [live.thinking, live.answer]) if (it) it.text += " [interrupted: connection lost]";
@@ -971,7 +1006,7 @@ export class Agent {
         await sleep(wait, signal);
         if (signal.aborted) throw err;
         await rediscover();
-      }
+      } finally { this.unsent.delete(s.id); }
     }
   }
 
@@ -999,10 +1034,9 @@ export class Agent {
     this.addItem(s, item);
     this.setStatus(s, run, { phase: "tool", line: item.title });
     this.d.journal.checkpoint(s.id, name);
-    (host as any).currentItem = item;
 
     let prepared: PreparedCall;
-    try { prepared = await prepareCall(name, args, host); }
+    try { prepared = await prepareCall(name, args, host, item); }
     catch (e) {
       const msg = (e as Error).message;
       item.status = "error"; item.summary = msg;
@@ -1059,6 +1093,10 @@ export class Agent {
       if (t) clearTimeout(t);
     } catch (e) {
       out = { result: `Error: ${(e as Error).message}`, summary: (e as Error).message, isError: true };
+    }
+    if (out.background) {
+      this.d.journal.append({ type: "tool", sessionId: s.id, tool: name, ok: true, atMs: Date.now() });
+      return { result: out.result };
     }
     item.status = out.isError ? "error" : "ok";
     item.summary = out.summary;
@@ -1126,7 +1164,7 @@ export class Agent {
   pendingApprovals(sessionId: string): PendingApproval[] {
     const own = this.d.approvals.forSession(sessionId);
     const children = [...this.childItem.entries()].filter(([, l]) => l.parentId === sessionId)
-      .flatMap(([child, l]) => this.d.approvals.forSession(child).map((a) => ({ ...a, toolItemId: l.itemId, title: `Subagent: ${a.title}` })));
+      .flatMap(([child, l]) => this.d.approvals.forSession(child).map((a) => ({ ...a, toolItemId: l.itemId, subItemId: a.toolItemId, title: `Subagent: ${a.title}` })));
     return [...own, ...children];
   }
 
@@ -1185,11 +1223,11 @@ export class Agent {
     // Status panel (separate from the transcript).
     tools.push(fn("update_status", "Write the session's status panel (shown above the chat, separate from the transcript). Use it at meaningful progress or phase changes in long tasks, or when the user asks for status — not after every step.",
       { phase: { type: "string", description: "Short phase name, e.g. \"benchmarking 3/8\"" }, text: { type: "string", description: "One or two sentences of clean progress status" },
-        progress: { type: "number", description: "Optional: overall progress in percent (0-100), shown as a bar" } }, ["phase", "text"],
+        progress: { type: "number", description: `Optional: overall progress in percent (0-100), shown as a bar. ${PROGRESS_RULE}` } }, ["phase", "text"],
       (a) => ({ execute: async () => {
         const text = String(a.text ?? "").slice(0, 1000);
-        const given = Number(a.progress);
-        const progress = a.progress !== undefined && Number.isFinite(given) && given >= 0 && given <= 100 ? given : progressOf(text);
+        // A bar only for a percentage the agent gives on purpose, never one guessed from the text.
+        const progress = percent(a.progress);
         const entry: StatusEntry = { at: Date.now(), phase: String(a.phase ?? "").slice(0, 80), text, ...(progress !== undefined ? { progress } : {}) };
         s.panel = [...(s.panel ?? []), entry].slice(-50);
         s.lastStatusAt = entry.at;
@@ -1245,16 +1283,17 @@ export class Agent {
     if (kind !== "subagent") {
       // The workstation decides per model whether the main agent waits for subagents (default) or continues.
       const background = llm().info.subagentMode === "continue";
-      tools.push(fn("spawn_subagent", background
-        ? "Start a subagent with its own context for a well-defined subtask (research, a self-contained change, a review). It has the same tools and approval rules. It runs in the background: you continue right away, and its report arrives later as a notification message. Do not redo its task meanwhile, and avoid editing the same files."
-        : "Start a subagent with its own context for a well-defined subtask (research, a self-contained change, a review). It has the same tools and approval rules and returns a report. Several calls in one turn run in parallel.",
+      const n = this.subagentLimit(llm().info);
+      const queue = `At most ${n} subagent${n === 1 ? " works" : "s work"} at the same time; you may start more in one turn: the others wait in a queue and run in the order you started them`;
+      tools.push(fn("spawn_subagent", "Start a subagent with its own context for a well-defined subtask (research, a self-contained change, a review). It has the same tools and approval rules. " + (background
+        ? `It runs in the background: you continue right away, and its report arrives later as a notification message. ${queue}. Do not redo its task meanwhile, and avoid editing the same files.`
+        : `It returns a report. ${queue}, and you continue with all their reports once the last one is done. Subagents do not see each other's reports.`),
         { task: { type: "string", description: "Complete, self-contained instructions" } }, ["task"],
-        (a) => ({ execute: async (signal) => {
+        (a, row) => ({ execute: async (signal) => {
           const task = String(a.task ?? "");
-          if (!background) return this.runSubagent(s, run, task, signal);
-          const parentItem = this.spawnItem(s);
-          void this.backgroundSubagent(s, run, task, parentItem, Math.max(1, llm().info.maxParallelSubagents ?? this.d.maxParallelSubagents ?? 2));
-          return { result: "The subagent runs in the background; its report arrives later as a notification message. Continue with other work.", summary: "running in the background" };
+          if (!background) return this.runSubagent(s, run, task, row!, signal);
+          void this.backgroundSubagent(s, run, task, row!);
+          return { result: "The subagent runs in the background; its report arrives later as a notification message. Continue with other work.", summary: "", background: true };
         } })));
     }
 
@@ -1389,36 +1428,23 @@ export class Agent {
     return tools;
   }
 
-  /** The spawn_subagent row a new subagent attaches to (nested display). */
-  private spawnItem(parent: Session): ToolItem | undefined {
-    return [...parent.items].reverse().find((i) => i.kind === "tool" && i.name === "spawn_subagent" && i.status === "running" && !i.subagent?.id) as ToolItem | undefined;
-  }
-
-  /** subagentMode "continue": run after the tool returned, within the parallel limit; report via wake. */
-  private async backgroundSubagent(parent: Session, parentRun: Run, task: string, parentItem: ToolItem | undefined, limit: number): Promise<void> {
-    if (parentItem) parentItem.subagent = { id: "pending", task }; // claimed: the next spawn gets its own row
+  /** subagentMode "continue": run after the tool returned, through the same queue; report via wake. */
+  private async backgroundSubagent(parent: Session, parentRun: Run, task: string, row: ToolItem): Promise<void> {
     // Recorded in the session, so a restart can tell the agent which ones were lost.
-    const entry = { itemId: parentItem?.id ?? "", task: task.slice(0, 2000), startedAt: Date.now() };
+    const entry = { itemId: row.id, task: task.slice(0, 2000), startedAt: Date.now() };
     (parent.backgroundTasks ??= []).push(entry);
     this.d.store.saveNow(parent);
-    while ((this.background.get(parent.id) ?? 0) >= limit) await sleep(250);
-    this.background.set(parent.id, (this.background.get(parent.id) ?? 0) + 1);
-    const ctl = new AbortController();
     try {
-      if (parentItem) parentItem.subagent = undefined;
-      const out = await this.runSubagent(parent, parentRun, task, ctl.signal, parentItem);
-      const cancelled = this.cancelledChildren.delete(out.childId ?? "");
-      if (parentItem) {
-        parentItem.status = cancelled ? "error" : "ok";
-        parentItem.summary = cancelled ? "cancelled" : out.summary;
-        if (out.detail) parentItem.detail = out.detail;
-        this.updateItem(parent, parentItem);
-      }
-      if (!cancelled) this.wake(parent.id, `Background subagent finished — task: ${task.split("\n")[0].slice(0, 200)}\n${out.result}`);
+      const out = await this.runSubagent(parent, parentRun, task, row);
+      row.status = out.isError ? "error" : "ok";
+      row.summary = out.summary;
+      if (out.detail) row.detail = out.detail;
+      this.updateItem(parent, row);
+      // Stopped with the whole chat: nobody waits for a report.
+      if (!out.withChat) this.wake(parent.id, `Background subagent ${out.isError ? "stopped" : "finished"} — task: ${task.split("\n")[0].slice(0, 200)}\n${out.result}`);
     } catch (e) {
-      if (parentItem) { parentItem.status = "error"; parentItem.summary = `failed: ${(e as Error).message}`.slice(0, 160); this.updateItem(parent, parentItem); }
+      row.status = "error"; row.summary = `failed: ${(e as Error).message}`.slice(0, 160); this.updateItem(parent, row);
     } finally {
-      this.background.set(parent.id, Math.max(0, (this.background.get(parent.id) ?? 1) - 1));
       parent.backgroundTasks = (parent.backgroundTasks ?? []).filter((x) => x !== entry);
       if (!parent.backgroundTasks.length) parent.backgroundTasks = undefined;
       this.d.store.saveNow(parent);
@@ -1426,12 +1452,15 @@ export class Agent {
   }
 
   /**
-   * After a (re)start: background subagents recorded in a session did not finish. Mark their
-   * rows and tell the main agent with a notification turn, so nothing is lost silently.
+   * After a (re)start: no subagent works or waits any more. Mark the rows that still say so, and tell
+   * the main agent about lost background subagents with a notification turn, so nothing is lost silently.
    */
   recoverBackground(): number {
     let n = 0;
     for (const s of this.d.store.all()) {
+      const cut = s.items.filter((i): i is ToolItem => i.kind === "tool" && i.name === "spawn_subagent" && ["queued", "running", "waiting"].includes(i.status));
+      for (const item of cut) { item.status = "error"; item.summary = "interrupted: Climber restarted before it finished"; }
+      if (cut.length) this.d.store.saveNow(s);
       if (s.parentId || !s.backgroundTasks?.length) continue;
       for (const t of s.backgroundTasks) {
         const item = s.items.find((i) => i.id === t.itemId);
@@ -1445,65 +1474,102 @@ export class Agent {
     return n;
   }
 
-  private async runSubagent(parent: Session, parentRun: Run, task: string, signal: AbortSignal, item?: ToolItem): Promise<ToolOutput & { childId?: string }> {
-    const parentItem = item ?? this.spawnItem(parent);
+  /**
+   * One subagent, from its place in the queue to its report. Its own chat exists from the start, so
+   * clients can open it, and stop it alone, while it still waits.
+   */
+  private async runSubagent(parent: Session, parentRun: Run, task: string, row: ToolItem, signal?: AbortSignal): Promise<ToolOutput & { withChat?: boolean }> {
     const child = this.d.store.create(parent.workspaceRoot, parent.workspaceId);
     child.parentId = parent.id;
-    child.approvalMode = parent.approvalMode;
-    child.hostAccess = parent.hostAccess; // same sandbox as the parent (spec)
-    child.thinking = parent.thinking;     // and the same thinking level
     child.title = `subagent: ${task.slice(0, 50)}`;
     child.titled = true;
-    if (parentItem) { parentItem.subagent = { id: child.id, task }; this.updateItem(parent, parentItem); }
-    const itemId = parentItem?.id ?? "";
-    this.childItem.set(child.id, { parentId: parent.id, itemId });
-    let log = "";
+    const inherit = () => {
+      child.approvalMode = parent.approvalMode;
+      child.hostAccess = parent.hostAccess; // same sandbox as the parent (spec)
+      child.thinking = parent.thinking;     // and the same thinking level
+    };
+    inherit();
+    row.subagent = { id: child.id, task };
+    this.childItem.set(child.id, { parentId: parent.id, itemId: row.id });
+    let log = "", steps = 0, lastStep = "";
     const append = (line: string) => {
       log += line + "\n";
-      if (parentItem) { parentItem.detail = log; this.d.emit(parent.id, { type: "delta", id: itemId, field: "detail", text: line + "\n" }); }
+      row.detail = log;
+      this.d.emit(parent.id, { type: "delta", id: row.id, field: "detail", text: line + "\n" });
     };
     this.redirect.set(child.id, (ev) => {
-      if (ev.type === "item" && ev.item.kind === "tool" && ["ok", "error", "denied"].includes(ev.item.status)) {
+      if (ev.type === "item" && ev.item.kind === "tool" && ev.item.status === "running" && ev.item.id !== lastStep) {
+        // The row says what the subagent does right now.
+        lastStep = ev.item.id;
+        row.summary = `step ${++steps} · ${ev.item.title}`.slice(0, 160);
+        this.updateItem(parent, row);
+      } else if (ev.type === "item" && ev.item.kind === "tool" && ["ok", "error", "denied"].includes(ev.item.status)) {
         const edited = ev.item;
-        if (edited.undo && parentItem && !parentItem.subEdits?.some((e) => e.itemId === edited.id)) {
+        if (edited.undo && !row.subEdits?.some((e) => e.itemId === edited.id)) {
           // The subagent's applied edit, undoable from the parent's row.
-          (parentItem.subEdits ??= []).push({ sessionId: child.id, itemId: edited.id, summary: edited.summary });
-          this.updateItem(parent, parentItem);
+          (row.subEdits ??= []).push({ sessionId: child.id, itemId: edited.id, summary: edited.summary });
+          this.updateItem(parent, row);
         }
         if (edited.undone) return;
         append(`${ev.item.status === "ok" ? "✓" : "✗"} ${ev.item.title} — ${ev.item.summary}`);
       } else if (ev.type === "approval") {
-        if (parentItem) { parentItem.status = "waiting"; this.updateItem(parent, parentItem); }
-        this.d.emit(parent.id, { type: "approval", approval: { ...ev.approval, toolItemId: itemId, title: `Subagent: ${ev.approval.title}` } });
+        row.status = "waiting"; this.updateItem(parent, row);
+        this.d.emit(parent.id, { type: "approval", approval: { ...ev.approval, toolItemId: row.id, subItemId: ev.approval.toolItemId, title: `Subagent: ${ev.approval.title}` } });
       } else if (ev.type === "approval-done") {
-        if (parentItem) { parentItem.status = "running"; this.updateItem(parent, parentItem); }
+        row.status = "running"; this.updateItem(parent, row);
         this.d.emit(parent.id, ev);
-      } else if (ev.type === "status" && ev.status.busy) {
+      } else if (ev.type === "status" && ev.status.busy && ev.status.phase !== "queued") {
         // Only while the parent's turn runs (a background subagent must not mark an idle parent busy).
         if (this.runs.get(parent.id) === parentRun) this.setStatus(parent, parentRun, { line: `subagent: ${ev.status.line}`.slice(0, 160) });
       } else if (ev.type === "panel") {
         this.d.emit(parent.id, ev);
       }
     });
-    const childRun: Run = { abort: new AbortController(), status: { ...parentRun.status, line: "subagent starting…" } };
-    childRun.abort.signal.addEventListener("abort", () => this.cancelledChildren.add(child.id), { once: true });
-    const onAbort = () => childRun.abort.abort();
-    signal.addEventListener("abort", onAbort, { once: true });
+    const childRun: Run = { abort: new AbortController(), status: { ...parentRun.status, busy: true, phase: "thinking", line: "subagent starting…", ctx: this.ctx(0), tokPerSec: null } };
+    const onAbort = () => { childRun.withChat = true; childRun.abort.abort(); };
+    if (signal?.aborted) onAbort(); else signal?.addEventListener("abort", onAbort, { once: true });
     this.runs.set(child.id, childRun);
+    const stopped = (started: boolean): ToolOutput & { withChat?: boolean } => ({
+      result: childRun.withChat ? "[cancelled by the user]"
+        : started ? `The user stopped this subagent before it finished. Do not start it again unless the user asks for it. What it did until then:\n${log.slice(-4000)}`
+        : "The user removed this subagent from the queue; it did nothing. Do not start it again unless the user asks for it.",
+      summary: childRun.withChat ? "cancelled" : started ? "stopped by you" : "removed from the queue by you",
+      detail: log, isError: true, withChat: childRun.withChat,
+    });
     try {
-      append(`▶ ${task.split("\n")[0].slice(0, 160)}`);
-      const text = await this.turn(child, task, childRun, "subagent");
+      const leave = await this.subagents.enter(childRun.abort.signal, (n) => {
+        const line = n === 1 ? "queued · next" : `queued · number ${n} in line`;
+        row.status = "queued"; row.summary = line;
+        this.updateItem(parent, row);
+        this.setStatus(child, childRun, { phase: "queued", line });
+      });
+      if (!leave) {
+        this.addItem(child, { id: newId("u"), kind: "user", text: task, at: Date.now() });
+        this.notice(child, "Stopped while it was still in the queue: it did nothing.", "warn");
+        return stopped(false);
+      }
+      const t0 = Date.now();
+      let text: string;
+      try {
+        inherit(); // the user may have changed the chat's mode or scope while it waited
+        row.status = "running"; row.summary = "starting…";
+        this.updateItem(parent, row);
+        this.setStatus(child, childRun, { phase: "thinking", line: "subagent starting…" });
+        append(`▶ ${task.split("\n")[0].slice(0, 160)}`);
+        text = await this.turn(child, task, childRun, "subagent");
+      } finally { leave(); }
       parentRun.edits = (parentRun.edits ?? 0) + (childRun.edits ?? 0);
-      if (!item) this.cancelledChildren.delete(child.id);
+      if (childRun.abort.signal.aborted && !text) return stopped(true);
       return {
-        childId: child.id,
         result: text ? `Subagent report:\n${text}` : "The subagent finished without a report.",
-        summary: `done · ${(text.split("\n").find((l) => l.trim()) ?? "no report").slice(0, 90)}`,
+        summary: ["done", duration(Date.now() - t0), (text.split("\n").map((l) => l.replace(/^[\s#>*-]+/, "").trim()).find(Boolean) ?? "no report").slice(0, 90)].filter(Boolean).join(" · "),
         detail: log + (text ? `\n${text}` : ""),
       };
     } finally {
-      signal.removeEventListener("abort", onAbort);
+      signal?.removeEventListener("abort", onAbort);
       this.runs.delete(child.id);
+      this.lastStatus.set(child.id, childRun.status);
+      this.emit(child.id, { type: "status", status: this.status(child.id) }); // idle, for whoever has it open
       this.redirect.delete(child.id);
       this.childItem.delete(child.id);
       this.d.store.saveNow(child);
@@ -1597,6 +1663,14 @@ export class Agent {
     } catch { /* placeholder title stays (spec: fail silently) */ }
   }
 }
+
+/** Progress of what the engine really has to read: cached tokens count neither as work nor as speed. */
+function readingState(p: PromptProgress): NonNullable<SessionStatus["reading"]> {
+  const total = Math.max(0, p.total - p.cached), done = Math.min(total, Math.max(0, p.processed - p.cached));
+  return { done, total, cached: p.cached, pct: total ? Math.floor((done / total) * 100) : 100, tokPerSec: done && p.ms > 0 ? done / (p.ms / 1000) : null };
+}
+
+const shortCount = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
 
 /** Rough token count of a request (about 3.5 characters per token; images about 1000 each). */
 function approxTokens(messages: ChatMessage[], tools: unknown): number {

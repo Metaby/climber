@@ -93,6 +93,7 @@
 
 ## Subagents
 - The agent may spawn **subagents** with the same sandbox and approval rules as the parent. Subagent activity is shown **nested in the chat** under the parent.
+- The agent may start more subagents than may work at once: the others wait in a **queue** (first come, first served, across chats). Each subagent's own chat can be opened, and the subagent stopped alone, also while it waits.
 - The number of parallel subagents is a **gateway per-model setting**; whether the main agent pauses while subagents run is configured on the workstation per model (`subagentMode`): **"wait" (default)** returns each report as the tool result; "continue" runs subagents in the background and delivers each report later as a notification turn. Stop and closing VS Code also stop background subagents.
 
 ## Model selection

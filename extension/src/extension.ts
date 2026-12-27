@@ -32,6 +32,8 @@ const workspaceRoots = () => (vscode.workspace.workspaceFolders ?? []).map((f) =
 class ChatPanel {
   static panels = new Set<ChatPanel>();
   sessionId: string | null = null;
+  /** A subagent of this chat whose own chat is open over it. */
+  subagentId: string | null = null;
   private ready = false;
   private queue: unknown[] = [];
 
@@ -94,8 +96,12 @@ class ChatPanel {
       case "rpc": {
         if (!(ALLOWED_RPC as readonly string[]).includes(m.method)) { this.reply(m.id, undefined, `method not allowed: ${m.method}`); return; }
         try {
-          const result = await client.call(m.method, m.params ?? {});
-          if (m.method === "session/open" && m.params?.sessionId) this.sessionId = m.params.sessionId;
+          const result = await client.call<any>(m.method, m.params ?? {});
+          if (m.method === "session/open" && m.params?.sessionId) {
+            if (result?.session?.parentId) this.subagentId = m.params.sessionId;
+            else this.sessionId = m.params.sessionId;
+          }
+          if (m.method === "session/close" && m.params?.sessionId === this.subagentId) this.subagentId = null;
           if (m.method === "session/archive") sessionsView.refresh();
           this.reply(m.id, result);
         } catch (e) { this.reply(m.id, undefined, (e as Error).message); }
@@ -453,7 +459,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   client.onEvent = (sessionId, ev) => {
-    for (const p of ChatPanel.panels) if (p.sessionId === sessionId) p.post({ type: "event", sessionId, event: ev });
+    for (const p of ChatPanel.panels) if (p.sessionId === sessionId || p.subagentId === sessionId) p.post({ type: "event", sessionId, event: ev });
     if (ev.type === "meta" || ev.type === "turn-end" || ev.type === "approval" || ev.type === "approval-done" || (ev.type === "item" && ev.item?.kind === "question")
       || (ev.type === "status" && !ev.status?.busy)) sessionsView.refresh();
     // The Status view: new entries, timers, and whether a chat works or waits for the user.

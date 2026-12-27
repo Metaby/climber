@@ -1,7 +1,8 @@
 /* Climber chat UI — one renderer for the VS Code chat tab and the device PWA.
  * Hosts provide a transport (`rpc`) and a few hooks; events from the sidecar
  * are fed in with `ui.event(sessionId, ev)`. All model text is rendered with
- * DOM nodes and textContent (no raw HTML). Exposes window.ClimberChat. */
+ * DOM nodes and textContent (no raw HTML). Exposes window.ClimberChat.
+ * A subagent's chat opens over its parent's in a second instance of the same UI (`host.view`). */
 (function () {
   "use strict";
 
@@ -9,7 +10,7 @@
   const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   const CHECK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
   /** Climber release version: set by scripts/release.mjs, the same in every part of the repo. */
-  const VERSION = "0.5.2";
+  const VERSION = "0.5.3";
   /** Slash commands, in the order the command list shows them. "needs": only listed where the host offers that callback. */
   const COMMANDS = [
     { name: "/clear", desc: "Archive this chat and start a fresh one in the same workspace." },
@@ -42,6 +43,9 @@
     if (text !== undefined && text !== null) n.textContent = text;
     return n;
   }
+
+  /** What a row's state looks like. */
+  const GLYPH = { queued: "○", running: "●", waiting: "?", ok: "✓", error: "✗", denied: "⊘" };
 
   // ------------------------------------------------------------ markdown
   function inline(text, parent) {
@@ -161,7 +165,10 @@
     panel.onclick = () => panel.classList.toggle("open");
     const log = h("div", "c-log");
     const status = h("div", "c-status"); const spin = h("span", "c-spin"); const line = h("span", "line", ""); const metaEl = h("span", "meta", "");
-    status.append(spin, line, metaEl);
+    // While the model reads the prompt (all of it after a restart or a model switch): how far it is.
+    const readBar = h("span", "c-read"); const readFill = h("i"); readBar.appendChild(readFill); readBar.hidden = true;
+    readBar.setAttribute("role", "progressbar"); readBar.setAttribute("aria-label", "Reading the prompt");
+    status.append(spin, line, readBar, metaEl);
     const ctx = h("div", "c-ctx"); const ctxFill = h("div"); ctx.appendChild(ctxFill);
     const composer = h("div", "c-composer");
     const input = h("textarea", "c-input"); input.rows = 1; input.placeholder = "Message Climber…  (/ for commands)";
@@ -172,7 +179,10 @@
     const hint = h("button", "c-hint");
     hint.title = "Show all commands";
     hint.append(h("span", "k", "/"), h("span", null, commands.map((c) => c.name).join(" · ")));
-    root.append(header, panel, log, status, ctx, composer, hint);
+    // While subagents work or wait: how many, and the way to their chats.
+    const subBar = h("button", "c-subs"); subBar.hidden = true;
+    root.append(header, panel, log, subBar, status, ctx, composer, hint);
+    if (host.view) root.classList.add("c-isview"); // only the transcript and its status line
 
     const st = { pending: { mode: null, scope: null }, sessionId: null, meta: null, items: new Map(), approvals: new Map(), hunkMask: new Map(), panel: [], busy: false, status: null, workspaceOpen: true, readOnly: false };
     // Dates and times as the host's system writes them (VS Code passes its region settings; the
@@ -185,11 +195,12 @@
     function empty() {
       log.textContent = "";
       const e = h("div", "c-empty"); e.innerHTML = LOGO.replace('width="24" height="24"', 'width="56" height="56"');
-      e.appendChild(h("div", null, host.kind === "phone" ? "Pick a session from the menu, or start one with +." : "Ask Climber to build, fix or explain something in this workspace."));
+      if (host.view) e.replaceChildren(...host.view.empty());
+      else e.appendChild(h("div", null, host.kind === "phone" ? "Pick a session from the menu, or start one with +." : "Ask Climber to build, fix or explain something in this workspace."));
       log.appendChild(e);
     }
     empty();
-    setTimeout(() => { if (!st.sessionId) void refreshThinking(); }, 0); // new chat tab: show the levels before the first message
+    setTimeout(() => { if (!st.sessionId && !host.view) void refreshThinking(); }, 0); // new chat tab: show the levels before the first message
 
     const nearBottom = () => log.scrollHeight - log.scrollTop - log.clientHeight < 120;
     const scroll = (force) => { if (force || nearBottom()) requestAnimationFrame(() => { log.scrollTop = log.scrollHeight; }); };
@@ -265,9 +276,17 @@
       st.status = s;
       st.busy = !!(s && s.busy);
       spin.classList.toggle("on", st.busy);
-      line.textContent = st.busy ? (s.line || "working…") : (st.workspaceOpen === false ? "This folder is not open in VS Code on the laptop — open it there (or reload its window) to continue." : "");
+      line.textContent = st.busy ? (s.line || "working…") : (st.workspaceOpen === false && !host.view ? "This folder is not open in VS Code on the laptop — open it there (or reload its window) to continue." : "");
+      const reading = st.busy && s.phase === "reading" ? s.reading : null;
+      readBar.hidden = !reading;
+      if (reading) {
+        readFill.style.width = reading.pct + "%";
+        readBar.setAttribute("aria-valuenow", String(reading.pct));
+        readBar.title = `${fmtK(reading.done)} of ${fmtK(reading.total)} tokens read${reading.cached ? `; ${fmtK(reading.cached)} more were still in the model's cache` : ""}`;
+      }
       const parts = [];
-      if (s && s.tokPerSec) parts.push(`${Math.round(s.tokPerSec)} tok/s`);
+      // The speed of writing: not shown next to the speed of reading.
+      if (s && s.tokPerSec && !(st.busy && s.phase === "reading")) parts.push(`${Math.round(s.tokPerSec)} tok/s`);
       if (s && s.ctx && s.ctx.size) parts.push(`${fmtK(s.ctx.used)} / ${fmtK(s.ctx.size)} ctx`);
       if (s && s.model) parts.push(s.model);
       metaEl.textContent = parts.join(" · ");
@@ -306,6 +325,7 @@
       }
       entry.el = el;
       if (item.kind === "tool" && item.timer) updateLive();
+      if (isSpawn(item)) { updateSubBar(); if (sub) sub.refresh(); }
     }
     /** The status bar pulses while this chat has a running status timer. */
     function updateLive() {
@@ -370,14 +390,19 @@
       if (it.kind === "tool" && (it.name === "update_status" || (it.name === "status_timer" && !it.timer)) && it.status === "ok") return h("div", "c-hidden");
       if (it.kind === "tool") {
         const row = h("div", "c-row " + it.status);
-        const glyph = { running: "●", waiting: "?", ok: "✓", error: "✗", denied: "⊘" }[it.status] || "•";
-        const hd = h("div", "h"); hd.append(h("span", "glyph", glyph), h("span", "ttl", it.title), h("span", "sum", it.summary || (it.status === "running" ? "running…" : it.status === "waiting" ? "waiting for approval" : "")));
+        const hd = h("div", "h"); hd.append(h("span", "glyph", GLYPH[it.status] || "•"), h("span", "ttl", it.title),
+          h("span", "sum", it.status === "waiting" ? "waiting for approval" : it.summary || (it.status === "running" ? "running…" : "")));
         if (it.at) hd.title = fullTime(it.at);
         if (it.approvedBy === "auto" || it.approvedBy === "side-model" || it.approvedBy === "all" || it.approvedBy === "timer") {
           // Subtle mark: approved without asking (auto mode, allow all) or after the side model checked the command.
           const by = h("span", "c-by " + it.approvedBy, it.approvedBy === "auto" ? "auto-approved" : it.approvedBy === "all" ? "allowed (allow all)" : it.approvedBy === "timer" ? "approved before (timer)" : "approved by side model");
           by.title = it.approvedBy === "auto" ? "Approved automatically (auto mode)" : it.approvedBy === "all" ? "Ran without asking: this chat is in allow all mode" : it.approvedBy === "timer" ? "You approved this for an earlier check of the same timer" : "Approved by the side model (auto mode)";
           hd.appendChild(by);
+        }
+        if (isSpawn(it) && it.subagent && it.subagent.id) {
+          const b = h("button", "c-undo", "Open"); b.title = "Open this subagent's chat";
+          b.onclick = (e) => { e.stopPropagation(); openSub(it); };
+          hd.appendChild(b);
         }
         if (it.timer && !it.timer.ended && !st.readOnly) {
           // A status timer's row: stop it here.
@@ -584,14 +609,135 @@
       for (const e of st.items.values()) if (e.item.kind === "thinking" && e.el) e.el.querySelector(".ttl").textContent = st.busy && isLast(e.item.id) ? "Thinking…" : "Thought";
     }
 
+    // ---- subagents: their rows, the bar while some are active, and their own chats
+    const isSpawn = (it) => it.kind === "tool" && it.name === "spawn_subagent";
+    const isActive = (it) => it.status === "queued" || it.status === "running" || it.status === "waiting";
+    const taskLine = (it) => ((it.subagent && it.subagent.task) || it.title).split("\n")[0];
+    /** The subagents launched for the same message as this one, in launch order. */
+    function subGroup(id) {
+      let group = [];
+      for (const { item } of st.items.values()) {
+        if (item.kind === "user") { if (group.some((x) => x.id === id)) break; group = []; }
+        else if (isSpawn(item)) group.push(item);
+      }
+      return group;
+    }
+    function updateSubBar() {
+      const live = st.readOnly ? [] : [...st.items.values()].map((e) => e.item).filter((it) => isSpawn(it) && isActive(it));
+      subBar.hidden = !live.length;
+      if (!live.length) return;
+      const count = (s) => live.filter((it) => it.status === s).length;
+      const parts = [["running", "working"], ["waiting", "waiting for approval"], ["queued", "queued"]].filter(([s]) => count(s));
+      subBar.replaceChildren(h("span", "lbl", live.length === 1 ? "Subagent" : "Subagents"), ...parts.map(([s, text]) => h("span", "n " + s, `${GLYPH[s]} ${count(s)} ${text}`)), h("span", "go", "Open"));
+      subBar.title = live.map((it) => `${GLYPH[it.status]} ${taskLine(it)}`).join("\n");
+      const first = live.find((it) => it.status === "waiting") || live.find((it) => it.status === "running") || live[0];
+      subBar.onclick = () => openSub(first);
+    }
+
+    /**
+     * A subagent's own chat over this one: everything it did, live while it works, with its approvals
+     * and a Stop for it alone. Tabs lead to the others launched with it.
+     */
+    let sub = null;
+    function openSub(item) {
+      if (!item.subagent || !item.subagent.id) return;
+      if (sub) { sub.show(item.id); return; }
+      const ov = h("div", "c-overlay c-subov"), box = h("div", "c-sub"), head = h("div", "head"), tabs = h("div", "tabs"), body = h("div", "view");
+      box.setAttribute("role", "dialog"); box.setAttribute("aria-modal", "true"); box.setAttribute("aria-label", "Subagent");
+      const stop = h("button", "c-btn danger", "Stop"); stop.title = "Stop this subagent only; the main agent is told";
+      const close = h("button", "c-icon-btn", "×"); close.title = "Back to the chat"; close.setAttribute("aria-label", close.title);
+      head.append(tabs, stop, close); box.append(head, body); ov.appendChild(box);
+      const back = document.activeElement;
+      let rowId = item.id, sid = null;
+      const row = () => { const e = st.items.get(rowId); return e && e.item; };
+      const view = create(body, {
+        kind: host.kind, hostInfo: host.hostInfo, timeFormat: host.timeFormat, rpc: host.rpc, pictureUrl: host.pictureUrl, openDiff: host.openDiff,
+        onHunks: (id, mask) => { setHunks(id, mask); host.onHunks && host.onHunks(id, mask); },
+        view: {
+          readOnly: () => st.readOnly,
+          empty: () => { const it = row(); return it && it.status === "queued" ? [h("div", null, "Waiting in the queue. Its task:"), h("div", "task", it.subagent.task)] : [h("div", null, "Nothing here yet.")]; },
+        },
+      });
+      const leave = () => { if (sid) host.rpc("session/close", { sessionId: sid }).catch(() => {}); };
+      async function load() {
+        const it = row();
+        if (!it || !it.subagent || !it.subagent.id) { shut(); return; }
+        if (sid !== it.subagent.id) leave();
+        const want = sid = it.subagent.id;
+        try { await view.open(want); }
+        catch (e) {
+          if (sid !== want) return;
+          // The laptop is offline: the workstation's copy, where the host can read it.
+          const saved = host.savedChat ? await host.savedChat(want).catch(() => null) : null;
+          if (sid !== want) return;
+          if (saved) view.openSnapshot(saved); else view.notice(String(e.message || e), "error");
+        }
+      }
+      function refresh() {
+        const it = row();
+        if (!it) return;
+        const group = subGroup(rowId);
+        tabs.replaceChildren(...group.map((x) => {
+          const t = h("button", "tab " + x.status + (x.id === rowId ? " sel" : ""));
+          t.append(h("span", "glyph", GLYPH[x.status] || "•"), h("span", "t", taskLine(x)));
+          t.title = `${taskLine(x)}\n${x.summary || ""}`;
+          t.disabled = !(x.subagent && x.subagent.id);
+          t.onclick = () => show(x.id);
+          return t;
+        }));
+        stop.style.display = isActive(it) && !st.readOnly ? "" : "none";
+        stop.textContent = it.status === "queued" ? "Remove" : "Stop";
+      }
+      function show(id) {
+        if (id === rowId && sid) return;
+        rowId = id; stop.disabled = false;
+        refresh(); void load();
+        const sel = tabs.querySelector(".sel"); if (sel) sel.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+      const onKey = (e) => { if (e.key === "Escape" && [...document.querySelectorAll(".c-overlay")].pop() === ov) shut(); };
+      function shut() {
+        if (!sub) return;
+        sub = null; ov.remove(); document.removeEventListener("keydown", onKey); leave();
+        if (back && back.isConnected && back.focus) back.focus();
+      }
+      stop.onclick = async () => {
+        stop.disabled = true;
+        try { await host.rpc("session/cancel", { sessionId: sid }); } catch (e) { view.notice(String(e.message || e), "error"); }
+        stop.disabled = false;
+      };
+      close.onclick = shut;
+      ov.onclick = (e) => { if (e.target === ov) shut(); };
+      document.addEventListener("keydown", onKey);
+      document.body.appendChild(ov);
+      sub = {
+        show, shut, refresh, reload: () => { refresh(); void load(); }, setHunks: view.setHunks,
+        event: (from, ev) => {
+          if (from === sid) view.event(sid, ev);
+          // Approvals come on the parent's chat; here the card sits on the call that asks.
+          else if (ev.type === "approval" && ev.approval.sessionId === sid && ev.approval.subItemId) view.event(sid, { type: "approval", approval: { ...ev.approval, toolItemId: ev.approval.subItemId, title: ev.approval.title.replace(/^Subagent: /, "") } });
+          else if (ev.type === "approval-done") view.event(sid, ev);
+        },
+      };
+      show(item.id);
+      close.focus();
+    }
+
     // ---- public
     async function open(sessionId) {
+      const same = sub && sessionId && sessionId === st.sessionId; // loaded again: the subagent's chat stays open
+      if (sub && !same) sub.shut();
       st.sessionId = sessionId; st.items.clear(); st.approvals.clear(); st.lastDay = null;
       log.textContent = "";
+      updateSubBar();
       if (!sessionId) { setMeta(null); setStatus(null); empty(); void refreshThinking(); return; }
       st.pendingThinking = null; st.pending = { mode: null, scope: null };
-      const r = await host.rpc("session/open", { sessionId });
-      setReadOnly(false);
+      // Events that come before the reply are part of it already.
+      const loading = st.loading = {};
+      let r;
+      try { r = await host.rpc("session/open", { sessionId }); }
+      finally { if (st.loading === loading) st.loading = null; }
+      if (st.sessionId !== sessionId) return; // another chat was opened meanwhile
+      setReadOnly(!!host.view && host.view.readOnly());
       st.workspaceOpen = r.workspaceOpen !== false;
       st.panel = r.panel || [];
       setMeta(r.session);
@@ -602,10 +748,11 @@
       for (const it of r.items) renderItem(it);
       if (r.session && r.session.archived) archivedNote();
       refreshThinkingTitles();
-      void refreshThinking();
+      if (!host.view) void refreshThinking();
       scroll(true);
       host.persist && host.persist({ sessionId });
-      if (r.session && !r.session.archived) void belayCheck(sessionId, r.session.workspaceRoot);
+      if (same && sub) sub.reload();
+      if (r.session && !r.session.archived && !host.view) void belayCheck(sessionId, r.session.workspaceRoot);
     }
 
     // ---- BELAY.md from other tools' instruction files (AGENTS.md, CLAUDE.md, …): the sidecar decides
@@ -686,7 +833,8 @@
     }
 
     function event(sessionId, ev) {
-      if (sessionId !== st.sessionId) return;
+      if (sessionId !== st.sessionId) { if (sub) sub.event(sessionId, ev); return; }
+      if (st.loading && !(ev.type === "meta" && ev.session && ev.session.deleted)) return;
       switch (ev.type) {
         case "item": {
           const isNew = !st.items.has(ev.item.id);
@@ -707,10 +855,12 @@
           if (e) renderItem(e.item);
           scroll(true);
           host.onApproval && host.onApproval(ev.approval, st.meta);
+          if (sub) sub.event(sessionId, ev);
           break;
         }
         case "approval-done": {
           for (const [k, ap] of st.approvals) if (ap.id === ev.id) { st.approvals.delete(k); const e = st.items.get(k); if (e) renderItem(e.item); }
+          if (sub) sub.event(sessionId, ev);
           break;
         }
         case "meta":
@@ -975,6 +1125,7 @@
 
     /** Show a saved session without the laptop (device, from the workstation history). */
     function openSnapshot(session, why) {
+      if (sub) sub.shut();
       st.sessionId = session.id; st.items.clear(); st.approvals.clear(); st.lastDay = null;
       log.textContent = "";
       st.panel = session.panel || [];
@@ -983,6 +1134,7 @@
       for (const it of session.items || []) renderItem(it);
       if (!(session.items || []).length) empty();
       setReadOnly(true, why || "Read-only: the laptop is offline");
+      updateSubBar();
       st.thinking = null; thinkChip.style.display = "none";
       scroll(true);
     }
@@ -1456,7 +1608,7 @@
 
     /** Number on the logo: chats waiting for the user (approval or question); 0 hides it. */
     function setBadge(n, tip) { badge.hidden = !n; badge.textContent = n > 9 ? "9+" : String(n || ""); brand.title = n ? `Sessions: ${tip || n + " waiting for you"}` : "Sessions"; }
-    const api = { open, openSnapshot, event, setConnection, setHunks, setBadge, notice: localNotice, focus: () => input.focus(), get sessionId() { return st.sessionId; }, get meta() { return st.meta; }, get readOnly() { return st.readOnly; }, sheet, configEditor };
+    const api = { open, openSnapshot, event, setConnection, setHunks: (id, mask) => { setHunks(id, mask); if (sub) sub.setHunks(id, mask); }, setBadge, notice: localNotice, focus: () => input.focus(), get sessionId() { return st.sessionId; }, get meta() { return st.meta; }, get readOnly() { return st.readOnly; }, sheet, configEditor };
     return api;
   }
 

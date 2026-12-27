@@ -9,7 +9,7 @@ import { VERSION } from "./version.js";
 
 /** Sidecar methods the webview may call (allowlist message bridge, G25). */
 export const ALLOWED_RPC = [
-  "session/open", "session/prompt", "session/cancel", "session/setMode", "session/archive",
+  "session/open", "session/close", "session/prompt", "session/cancel", "session/setMode", "session/archive",
   "session/compact", "session/context", "session/status", "approval/respond",
   "memory/get", "memory/set", "model/info", "session/watchers", "watcher/cancel", "audit/list", "model/list", "model/switch", "model/test", "session/clear", "edit/undo", "session/rewindInfo", "session/rewind", "hooks/list", "session/setHostAccess", "climber/version", "session/restore", "session/rename", "session/thinking", "session/setThinking", "timer/create", "status/overview",
   "session/resume", "belay/offer", "belay/decline", "belay/draft", "belay/save", "session/image",

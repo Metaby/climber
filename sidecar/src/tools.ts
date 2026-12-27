@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { CONFIG_FILE } from "./config.js";
 import { maskSecrets } from "./configEdit.js";
 import type { Skill } from "./skills.js";
+import type { TranscriptItem } from "./sessions.js";
 
 export class FileConflictError extends Error {}
 export class SandboxError extends Error {}
@@ -144,6 +145,8 @@ export interface ToolOutput {
   stop?: boolean;
   /** Snapshot of the file before a write (Undo). */
   snapshot?: string;
+  /** The work goes on after the tool returned (a background subagent): whoever does it finishes the row. */
+  background?: boolean;
 }
 
 export interface ExecOptions {
@@ -157,10 +160,13 @@ export interface PreparedCall {
   /** Extra user message for the model after the tool result (e.g. a screenshot). */
 }
 
+export type ToolRow = Extract<TranscriptItem, { kind: "tool" }>;
+
 /** Session-specific tools contributed by the agent (MCP, subagents, timers, status, screenshots). */
 export interface ExtraTool {
   spec: ToolSpec;
-  prepare: (args: Record<string, any>) => PreparedCall | Promise<PreparedCall>;
+  /** `row`: the call's row in the chat. */
+  prepare: (args: Record<string, any>, row?: ToolRow) => PreparedCall | Promise<PreparedCall>;
 }
 
 export interface ToolHost {
@@ -309,7 +315,7 @@ export function toolSpecs(host: ToolHost): ToolSpec[] {
 }
 
 /** Turn a model tool call into an (optionally approval-gated) executable call. */
-export function prepareCall(name: string, args: Record<string, any>, host: ToolHost): PreparedCall | Promise<PreparedCall> {
+export function prepareCall(name: string, args: Record<string, any>, host: ToolHost, row?: ToolRow): PreparedCall | Promise<PreparedCall> {
   const ws = host.ws;
   switch (name) {
     case "list_dir": {
@@ -485,7 +491,7 @@ export function prepareCall(name: string, args: Record<string, any>, host: ToolH
     }
     default: {
       const x = host.extra?.find((t) => t.spec.function.name === name);
-      if (x) return x.prepare(args);
+      if (x) return x.prepare(args, row);
       throw new Error(`unknown tool ${name}`);
     }
   }

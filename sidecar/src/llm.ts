@@ -34,7 +34,12 @@ export interface StreamResult {
   tokPerSec: number | null;
 }
 
+/** How far the engine is with reading the prompt, in tokens. `cached` ones it still had from an earlier request. */
+export interface PromptProgress { total: number; cached: number; processed: number; ms: number }
+
 export interface StreamHandlers {
+  /** The engine started reading the prompt (nothing processed yet) or got further; only engines with `promptProgress`. */
+  onPrompt?: (p: PromptProgress) => void;
   onContent?: (delta: string) => void;
   onReasoning?: (delta: string) => void;
   onToolCallStart?: (name: string) => void;
@@ -47,6 +52,8 @@ export interface ModelInfo {
   id: string;
   contextSize: number;
   vision: boolean;
+  /** The engine reports how far it is with reading the prompt when asked to (llama.cpp's `return_progress`). */
+  promptProgress?: boolean;
   /** Extra request headers (relay key, API key). */
   headers?: Record<string, string>;
   /** Gateway engine name/label and its per-model settings, when served through a relay. */
@@ -91,6 +98,7 @@ export class HttpLlm implements Llm {
         tools: tools.length ? tools : undefined,
         stream: true,
         stream_options: { include_usage: true },
+        ...(this.info.promptProgress ? { return_progress: true } : {}),
       }),
       signal,
     });
@@ -116,6 +124,8 @@ export class HttpLlm implements Llm {
       let chunk: any;
       try { chunk = JSON.parse(data); } catch { return; }
       if (chunk.error) throw new Error(`model error: ${chunk.error.message ?? JSON.stringify(chunk.error)}`);
+      const pp = chunk.prompt_progress;
+      if (pp && pp.total > 0) h.onPrompt?.({ total: pp.total, cached: pp.cache ?? 0, processed: pp.processed ?? 0, ms: pp.time_ms ?? 0 });
       const choice = chunk.choices?.[0];
       const delta = choice?.delta ?? {};
       if (typeof delta.reasoning_content === "string" && delta.reasoning_content) {
@@ -208,16 +218,17 @@ export async function discoverModel(candidates: (string | Endpoint)[], fetchFn: 
       const id = body.data?.[0]?.id ?? body.models?.[0]?.model ?? body.models?.[0]?.name;
       if (!id) continue;
       let contextSize = Number(process.env.CLIMBER_CONTEXT_SIZE ?? 0) || 0;
-      let vision = false;
+      let vision = false, promptProgress = false;
       try {
         const props = await fetchFn(`${baseUrl.replace(/\/v1$/, "")}/props`, { headers, signal: AbortSignal.timeout(3000) });
         if (props.ok) {
           const p = (await props.json()) as { default_generation_settings?: { n_ctx?: number }; n_ctx?: number; modalities?: { vision?: boolean } };
           contextSize = contextSize || p.default_generation_settings?.n_ctx || p.n_ctx || 0;
           vision = Boolean(p.modalities?.vision);
+          promptProgress = !!p.default_generation_settings; // llama.cpp; others may refuse request fields they don't know
         }
       } catch { /* not llama.cpp: keep defaults */ }
-      return { baseUrl, id, contextSize: contextSize || 32_768, vision, headers };
+      return { baseUrl, id, contextSize: contextSize || 32_768, vision, promptProgress, headers };
     } catch { /* engine down: try next */ }
   }
   return null;

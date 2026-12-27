@@ -9,6 +9,8 @@ export interface PendingApproval extends ApprovalInfo {
   id: string;
   sessionId: string;
   toolItemId: string;
+  /** Shown on a subagent's row in its parent's chat: the row of the call in the subagent's own chat (`sessionId`). */
+  subItemId?: string;
   contentHash: string;
   createdAtMs: number;
   expiresAtMs: number;

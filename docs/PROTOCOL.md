@@ -63,10 +63,10 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 | `model/test` | | the quick test alone |
 | `session/list` | `workspaceRoot?, includeArchived?, archivedOnly?` | `{sessions: [meta + busy, open]}` |
 | `session/new` | `workspaceRoot, approvalMode?` | `{session, legacyFiles}` |
-| `session/open` | `sessionId` | `{session, items, status, panel, approvals, workspaceOpen, watchers, queuedWakes}`; subscribes |
+| `session/open` | `sessionId` | `{session, items, status, panel, approvals, workspaceOpen, watchers, queuedWakes}`; subscribes. Also takes a subagent's session (`subagent.id` of its row, `session.parentId` set): its events come only to clients that opened it |
 | `session/close` | `sessionId` | unsubscribes |
 | `session/prompt` | `sessionId, text, wait?` | starts a turn (`wait`: resolves with the final text) |
-| `session/cancel` | `sessionId` | stops the turn and its subagents |
+| `session/cancel` | `sessionId` | stops the turn and its subagents, working and queued; with a subagent's session: only that one, and the main agent is told |
 | `session/image` | `sessionId, itemId` | `{dataUrl}`: a row's picture (`imageRef`); chats carry only references, clients fetch pictures when they show them |
 | `session/resume` | `sessionId, wait?` | a stopped turn goes on as it stands, without a new message (the Resume of a notice with `action: "resume"`) |
 | `session/status` | `sessionId` | |
@@ -105,7 +105,7 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 |---|---|---|
 | `item` | `item` | a transcript item was added or changed (same `id` = replace) |
 | `delta` | `id, field, text` | streamed text appended to an item's `text` or `detail` |
-| `status` | `status {busy, phase, line, ctx, tokPerSec, model}` | |
+| `status` | `status {busy, phase, line, ctx, tokPerSec, model, reading?}` | `line` is the text to show. `phase: "reading"`: the request is sent and no token has come yet; `reading {done, total, cached, pct, tokPerSec}` is there once the engine reports how far it is with the prompt (llama.cpp; `total` without the `cached` tokens) |
 | `approval` | `approval` | an approval is waiting (see below) |
 | `approval-done` | `id, decision, by` | |
 | `meta` | `session` | title, mode, scope (`hostAccess`), archived; `session.deleted` when deleted |
@@ -117,7 +117,13 @@ Transcript items (`kind`): `user`, `assistant`, `thinking`, `notice` (`level`; `
 while the turn it ends can be resumed: after an error, a loop stop or `maxToolRounds`), `question`
 (`text, options?, answer?`: the agent's `ask_user`; the next user message answers it) and `tool`
 (`name, title, status, summary, detail?, command?, path?, diff?, imageRef? {hash, mime, bytes}, subagent?, undo?, undone?`;
-sidecars up to 0.4 sent the picture inline as `image`, a data URL).
+sidecars up to 0.4 sent the picture inline as `image`, a data URL). A tool's `status` is `running`,
+`waiting` (for an approval), `ok`, `error`, `denied` or, for a `spawn_subagent` row, `queued`: more
+subagents were started than may work at once, and `summary` says its place in the line.
+
+A subagent's session sends `item`, `delta` and `status` events (the last `status` has `busy: false`). Its
+approvals come once, on the parent's chat: `toolItemId` is the subagent's row there, `sessionId` the
+subagent's session and `subItemId` the row of the call in it.
 
 Approvals: `{id, sessionId, toolItemId, kind: "edit"|"shell"|"mcp"|"screenshot"|"status", title,
 summary, command?, path?, diff?, hunks?, oldContent?, newContent?, detail?, forceManual?,
