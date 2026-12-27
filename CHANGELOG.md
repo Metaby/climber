@@ -3,6 +3,10 @@
 All notable changes to Climber. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0 a minor version may change behaviour or the protocol.
 
+## [0.5.2] - 2026-12-27
+
+- 0.5.2: /pair in VS Code chats, copy the pairing link; the public check finds unknown keys
+
 ## [0.5.1] - 2026-12-25
 
 - Dates and times in the system's format (17:54, not 05:54 PM)
