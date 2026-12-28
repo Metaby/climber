@@ -3,6 +3,11 @@
 All notable changes to Climber. Versions follow [Semantic Versioning](https://semver.org/);
 before 1.0 a minor version may change behaviour or the protocol.
 
+## [0.5.5] - 2026-12-28
+
+- 0.5.5: the status line names what the model is reading
+- CI: checkout and setup-node v7 (Node 24); the version check ignores the workflows and the scripts
+
 ## [0.5.4] - 2026-12-27
 
 - 0.5.4: a broken or oversized message ends only its own link, not the relay
