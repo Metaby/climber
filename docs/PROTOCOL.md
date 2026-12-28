@@ -105,7 +105,7 @@ created or opened (`session/open`), and list changes (`meta` events) for all ses
 |---|---|---|
 | `item` | `item` | a transcript item was added or changed (same `id` = replace) |
 | `delta` | `id, field, text` | streamed text appended to an item's `text` or `detail` |
-| `status` | `status {busy, phase, line, ctx, tokPerSec, model, reading?}` | `line` is the text to show. `phase: "reading"`: the request is sent and no token has come yet; `reading {done, total, cached, pct, tokPerSec}` is there once the engine reports how far it is with the prompt (llama.cpp; `total` without the `cached` tokens) |
+| `status` | `status {busy, phase, line, ctx, tokPerSec, model, reading?}` | `line` is the text to show. `phase: "reading"`: the request is sent and no token has come yet; `reading {done, total, cached, pct, tokPerSec}` is there once the engine reports how far it is with the prompt (llama.cpp; `total` without the `cached` tokens); `line` then names what is read when that is clear (a file, the command output, the conversation), else just "reading…" |
 | `approval` | `approval` | an approval is waiting (see below) |
 | `approval-done` | `id, decision, by` | |
 | `meta` | `session` | title, mode, scope (`hostAccess`), archived; `session.deleted` when deleted |

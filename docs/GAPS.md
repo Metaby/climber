@@ -25,7 +25,8 @@ tabs; others approved for that exact window outside auto mode; ephemeral unless 
 Code window that finds an older sidecar while an agent works waits until it is idle before
 replacing it; the extension keeps reconnecting after a lost connection; the status line shows a
 live tokens/s figure, the progress of long tool calls and, with llama.cpp engines, how far the model is
-with reading the prompt (percent and tokens/s; after an engine restart it reads all of it); devices say clearly when no VS Code
+with reading, and what it reads when that is clear: a file, a command's output, the conversation
+again after an engine restart (percent and tokens/s); devices say clearly when no VS Code
 window is connected.
 
 **Approvals**: manual by default; auto per session after a confirmation (chip or `/auto`): edits

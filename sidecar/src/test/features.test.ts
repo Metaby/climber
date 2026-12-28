@@ -478,7 +478,7 @@ test("context usage is updated while the model is still generating", async () =>
   assert.ok(used.includes(estimate + 5000), `estimate + generated tokens while generating (${used})`);
 });
 
-test("status: waiting for the model, reading the prompt with its progress, then thinking", async () => {
+test("status: waiting for the model, reading with its progress, then thinking", async () => {
   const pause = () => new Promise((r) => setTimeout(r, 150)); // let the status flush
   const llm: Llm = {
     info: { baseUrl: "fake", id: "fake", contextSize: 100_000, vision: false },
@@ -494,8 +494,8 @@ test("status: waiting for the model, reading the prompt with its progress, then 
   await t.prompt(await t.newSession(), "hi");
   const seen = t.events.filter((e) => e.type === "status").map((e: any) => e.status);
   const lines = seen.map((s) => s.line).filter((l, i, a) => l && l !== a[i - 1]);
-  assert.deepEqual(lines, ["starting…", "waiting for the model…", "reading the prompt… 0% · 0 of 40k tokens",
-    "reading the prompt… 25% · 1,250 tokens/s · 10k of 40k tokens", "let me see", "writing…"]);
+  assert.deepEqual(lines, ["starting…", "waiting for the model…", "reading… 0% · 0 of 40k tokens",
+    "reading… 25% · 1,250 tokens/s · 10k of 40k tokens", "let me see", "writing…"]);
   const at = (re: RegExp) => seen.find((s) => re.test(s.line));
   assert.deepEqual(at(/25%/).reading, { done: 10_000, total: 40_000, cached: 10_000, pct: 25, tokPerSec: 1250 });
   assert.equal(at(/25%/).phase, "reading");

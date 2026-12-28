@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, resolve } from "node:path";
 import { contentText, type ChatMessage, type ContentPart, type Llm, type PromptProgress, type StreamResult } from "./llm.js";
+import { approxTokens, MARK, readingWhat } from "./reading.js";
 import type { Journal } from "./journal.js";
 import { Approvals, type Decision, type PendingApproval } from "./approvals.js";
 import { meta, percent, PROGRESS_RULE, shortLabel, transcriptText, type Session, type SessionMeta, type SessionStore, type StatusEntry, type TranscriptItem } from "./sessions.js";
@@ -759,8 +760,8 @@ export class Agent {
       // The conversation goes on as it stands (it ends with tool results or the user's message);
       // only notes, or a finished answer, need a message to answer.
       const last = s.messages.at(-1);
-      if (notes || !last || (last.role === "assistant" && !last.tool_calls?.length)) s.messages.push({ role: "user", content: `${notes}[Climber: the user pressed Resume; go on with the task.]` });
-    } else s.messages.push({ role: "user", content: notes + (kind === "wake" ? `[Notification from your timers/watchers or background subagents — not typed by the user]\n${prompt}` : prompt) });
+      if (notes || !last || (last.role === "assistant" && !last.tool_calls?.length)) s.messages.push({ role: "user", content: notes + MARK.resume });
+    } else s.messages.push({ role: "user", content: notes + (kind === "wake" ? `${MARK.wake}\n${prompt}` : prompt) });
     this.emit(s.id, { type: "status", status: { ...run.status } });
     // Title from the first request right away (in parallel), not after a possibly long first turn.
     if (kind === "user") void this.maybeTitle(s, prompt);
@@ -816,7 +817,7 @@ export class Agent {
         });
         const messages: ChatMessage[] = [{ role: "system", content: system }, ...s.messages];
 
-        const res = await this.streamWithRetry(s, run, () => llm!, async () => { llm = (await this.d.getLlm(true)) ?? llm; }, messages, tools, signal);
+        const res = await this.streamWithRetry(s, run, () => llm!, async () => { llm = (await this.d.getLlm(true)) ?? llm; }, messages, tools, signal, kind === "subagent");
         recoveries = 0; // the model answered: a later failure gets its three tries again
         s.contextTokens = res.promptTokens + res.completionTokens;
         this.setStatus(s, run, { ctx: this.ctx(s.contextTokens), tokPerSec: res.tokPerSec ?? run.status.tokPerSec });
@@ -843,7 +844,7 @@ export class Agent {
             failing = problems.length > 0;
             if (failing && left > 0) {
               retries++;
-              s.messages.push({ role: "user", content: `[Automatic check of the user after your work, not typed by the user. It failed; fix the cause, then finish:]\n${problems.join("\n\n")}` });
+              s.messages.push({ role: "user", content: `${MARK.check}\n${problems.join("\n\n")}` });
               continue;
             }
           }
@@ -880,7 +881,7 @@ export class Agent {
           if (results[i].attach) images.push(results[i].attach!);
         });
         if (images.length) {
-          s.messages.push({ role: "user", content: [{ type: "text", text: "[Screenshot(s) from the tool call above — not typed by the user]" }, ...images.map((url): ContentPart => ({ type: "image_url", image_url: { url } }))] });
+          s.messages.push({ role: "user", content: [{ type: "text", text: MARK.image }, ...images.map((url): ContentPart => ({ type: "image_url", image_url: { url } }))] });
         }
         this.d.store.save(s);
         if (results.some((r) => r.stop)) break;
@@ -932,7 +933,7 @@ export class Agent {
   /** One model call; network failures pause and retry with backoff (spec: workstation down). */
   private async streamWithRetry(
     s: Session, run: Run, llm: () => Llm, rediscover: () => Promise<void>,
-    messages: ChatMessage[], tools: ReturnType<typeof toolSpecs>, signal: AbortSignal,
+    messages: ChatMessage[], tools: ReturnType<typeof toolSpecs>, signal: AbortSignal, subagent = false,
   ): Promise<StreamResult> {
     // Context while the call runs: the last exact count, or an estimate of what is sent, if larger.
     let promptEstimate = Math.max(s.contextTokens, approxTokens(messages, tools));
@@ -954,6 +955,7 @@ export class Agent {
       const flushNow = () => { if (flushTimer) { clearTimeout(flushTimer); flush(); } };
       this.unsent.set(s.id, flushNow);
       let preparing = "";
+      let what: string | null | undefined; // what the model reads, from the first report of the engine
       // Until the first token: the engine is busy with another request or reads the prompt (all of it
       // after a restart or a model switch, which can take minutes). It only counts as thinking when it does.
       this.setStatus(s, run, { phase: "reading", line: "waiting for the model…", reading: undefined });
@@ -962,9 +964,10 @@ export class Agent {
           onPrompt: (p) => {
             if (run.status.phase !== "reading") return;
             const r = run.status.reading = readingState(p);
+            if (what === undefined) what = readingWhat(messages, p, subagent);
             promptEstimate = p.total; // the exact count
             run.status.ctx = this.ctx(p.total);
-            run.status.line = ["reading the prompt… " + r.pct + "%", r.tokPerSec ? `${Math.round(r.tokPerSec).toLocaleString("en-US")} tokens/s` : "", `${shortCount(r.done)} of ${shortCount(r.total)} tokens`].filter(Boolean).join(" · ");
+            run.status.line = [`reading${what ? ` ${what}` : ""}… ${r.pct}%`, r.tokPerSec ? `${Math.round(r.tokPerSec).toLocaleString("en-US")} tokens/s` : "", `${shortCount(r.done)} of ${shortCount(r.total)} tokens`].filter(Boolean).join(" · ");
             schedule();
           },
           onReasoning: (t) => {
@@ -1671,17 +1674,6 @@ function readingState(p: PromptProgress): NonNullable<SessionStatus["reading"]> 
 }
 
 const shortCount = (n: number) => (n >= 10_000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
-
-/** Rough token count of a request (about 3.5 characters per token; images about 1000 each). */
-function approxTokens(messages: ChatMessage[], tools: unknown): number {
-  let chars = JSON.stringify(tools ?? []).length, images = 0;
-  for (const m of messages) {
-    if (typeof m.content === "string") chars += m.content.length;
-    else if (Array.isArray(m.content)) for (const p of m.content) { if (p.type === "text") chars += p.text.length; else images++; }
-    if (m.role === "assistant" && m.tool_calls) chars += JSON.stringify(m.tool_calls).length;
-  }
-  return Math.round(chars / 3.5) + images * 1000;
-}
 
 function toolTitle(name: string, a: Record<string, any>): string {
   switch (name) {

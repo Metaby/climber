@@ -10,7 +10,7 @@
   const COPY_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
   const CHECK_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
   /** Climber release version: set by scripts/release.mjs, the same in every part of the repo. */
-  const VERSION = "0.5.4";
+  const VERSION = "0.5.5";
   /** Slash commands, in the order the command list shows them. "needs": only listed where the host offers that callback. */
   const COMMANDS = [
     { name: "/clear", desc: "Archive this chat and start a fresh one in the same workspace." },
@@ -165,9 +165,9 @@
     panel.onclick = () => panel.classList.toggle("open");
     const log = h("div", "c-log");
     const status = h("div", "c-status"); const spin = h("span", "c-spin"); const line = h("span", "line", ""); const metaEl = h("span", "meta", "");
-    // While the model reads the prompt (all of it after a restart or a model switch): how far it is.
+    // While the model reads (the whole conversation after a restart or a model switch): how far it is.
     const readBar = h("span", "c-read"); const readFill = h("i"); readBar.appendChild(readFill); readBar.hidden = true;
-    readBar.setAttribute("role", "progressbar"); readBar.setAttribute("aria-label", "Reading the prompt");
+    readBar.setAttribute("role", "progressbar"); readBar.setAttribute("aria-label", "Reading");
     status.append(spin, line, readBar, metaEl);
     const ctx = h("div", "c-ctx"); const ctxFill = h("div"); ctx.appendChild(ctxFill);
     const composer = h("div", "c-composer");
